@@ -1,6 +1,10 @@
 {
   "rewrites": [
     {
+      "source": "/news-rss",
+      "destination": "https://news.google.com/rss"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }

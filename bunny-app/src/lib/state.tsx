@@ -1,6 +1,8 @@
-import React, { createContext, Dispatch, SetStateAction, useContext, useEffect, useState } from "react";
+import React, { createContext, useContext, useEffect, useState } from "react";
 import type { ApiKey, ConnState, Sassiness, Tone, VoiceMode } from "../types";
 import { detectTone } from "./utils";
+import { DEFAULT_THEME_ID, getTheme } from "./themes";
+import { AUTO_OUTFIT, resolveOutfit, type Outfit } from "./outfits";
 
 interface AppState {
   // Auth
@@ -23,11 +25,6 @@ interface AppState {
   connState: ConnState;
   setConnState: (s: ConnState) => void;
 
-  micLevel: number;
-  setMicLevel: Dispatch<SetStateAction<number>>;
-  speakerLevel: number;
-  setSpeakerLevel: Dispatch<SetStateAction<number>>;
-
   // Tone / background
   tone: Tone;
   setToneFromText: (t: string) => void;
@@ -39,9 +36,36 @@ interface AppState {
   // Toasts
   toast: string | null;
   setToast: (s: string | null) => void;
+
+  // Theme / background
+  themeId: string;
+  setThemeId: (id: string) => void;
+  theme: ReturnType<typeof getTheme>;
+
+  // Wardrobe: "auto" follows the theme, otherwise a fixed outfit id
+  outfitChoice: string;
+  setOutfitChoice: (id: string) => void;
+  outfit: Outfit;
+
+  // User name (Bunny asks on first connect)
+  userName: string | null;
+  setUserName: (n: string | null) => void;
 }
 
 const Ctx = createContext<AppState | null>(null);
+
+function load(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+function save(key: string, v: string | null) {
+  try {
+    v == null ? localStorage.removeItem(key) : localStorage.setItem(key, v);
+  } catch {}
+}
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [unlocked, setUnlocked] = useState(false);
@@ -50,12 +74,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const [voiceMode, setVoiceMode] = useState<VoiceMode>("live");
   const [sassiness, setSassiness] = useState<Sassiness>("balanced");
-  const [connState, setConnState] = useState<ConnState>("disconnected");
-  const [micLevel, setMicLevel] = useState(0);
-  const [speakerLevel, setSpeakerLevel] = useState(0);
+  const [connState, setConnState] = useState<ConnState>("idle");
   const [tone, setTone] = useState<Tone>("calm");
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [themeId, setThemeIdState] = useState<string>(() => load("bunny-theme") || DEFAULT_THEME_ID);
+  const [outfitChoice, setOutfitState] = useState<string>(() => load("bunny-outfit") || AUTO_OUTFIT);
+  const [userName, setUserName] = useState<string | null>(() => load("bunny-user-name"));
 
   // Auto-clear toasts
   useEffect(() => {
@@ -64,8 +89,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => clearTimeout(t);
   }, [toast]);
 
-  const activeKey = () => keys[activeKeyIndex]?.key || "";
-
   const value: AppState = {
     unlocked,
     keys,
@@ -73,24 +96,42 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setKeys,
     setActiveKeyIndex,
     unlock: () => setUnlocked(true),
-    lock: () => setUnlocked(false),
-    activeKey,
+    lock: () => {
+      setKeys([]);
+      setActiveKeyIndex(0);
+      setConnState("idle");
+      setUnlocked(false);
+    },
+    activeKey: () => keys[activeKeyIndex]?.key || "",
     voiceMode,
     setVoiceMode,
     sassiness,
     setSassiness,
     connState,
     setConnState,
-    micLevel,
-    setMicLevel,
-    speakerLevel,
-    setSpeakerLevel,
     tone,
     setToneFromText: (t: string) => setTone(detectTone(t)),
     sessionId,
     setSessionId,
     toast,
     setToast,
+    themeId,
+    setThemeId: (id) => {
+      setThemeIdState(id);
+      save("bunny-theme", id);
+    },
+    theme: getTheme(themeId),
+    outfitChoice,
+    setOutfitChoice: (id) => {
+      setOutfitState(id);
+      save("bunny-outfit", id);
+    },
+    outfit: resolveOutfit(outfitChoice, themeId),
+    userName,
+    setUserName: (n) => {
+      setUserName(n);
+      save("bunny-user-name", n);
+    },
   };
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

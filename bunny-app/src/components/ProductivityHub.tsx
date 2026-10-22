@@ -6,17 +6,23 @@ const LS_NOTES = "bunny.notes.v1";
 
 export default function ProductivityHub() {
   const { setToast } = useApp();
-  const [todos, setTodos] = useState<{ id: string; text: string; done: boolean }[]>([]);
-  const [draft, setDraft] = useState("");
-  const [notes, setNotes] = useState("");
-  const [cursor, setCursor] = useState(0);
-
-  useEffect(() => {
+  const [todos, setTodos] = useState<{ id: string; text: string; done: boolean }[]>(() => {
     try {
-      setTodos(JSON.parse(localStorage.getItem(LS_TODO) || "[]"));
-      setNotes(localStorage.getItem(LS_NOTES) || "");
-    } catch {}
-  }, []);
+      const v = JSON.parse(localStorage.getItem(LS_TODO) || "[]");
+      return Array.isArray(v) ? v : [];
+    } catch {
+      return [];
+    }
+  });
+  const [draft, setDraft] = useState("");
+  const [notes, setNotes] = useState(() => {
+    try {
+      return localStorage.getItem(LS_NOTES) || "";
+    } catch {
+      return "";
+    }
+  });
+  const [cursor, setCursor] = useState(0);
 
   useEffect(() => {
     try {
@@ -39,7 +45,7 @@ export default function ProductivityHub() {
   const addTodo = () => {
     const t = draft.trim();
     if (!t) return;
-    setTodos([{ id: Date.now().toString(36), text: t, done: false }, ...todos]);
+    setTodos([{ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), text: t, done: false }, ...todos]);
     setDraft("");
   };
 
@@ -78,7 +84,7 @@ export default function ProductivityHub() {
             {todos.map((t) => (
               <label
                 key={t.id}
-                className="flex items-center gap-2 p-2 rounded-lg bg-white/5 border border-white/10 cursor-pointer hover:bg-white/10"
+                className="group flex items-center gap-2 p-2 rounded-lg bg-white/5 border border-white/10 cursor-pointer hover:bg-white/10"
               >
                 <input
                   type="checkbox"
@@ -89,6 +95,16 @@ export default function ProductivityHub() {
                 <span className={`text-xs ${t.done ? "line-through text-white/40" : ""}`}>
                   {t.text}
                 </span>
+                <button
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setTodos(todos.filter((x) => x.id !== t.id));
+                  }}
+                  className="ml-auto text-white/30 hover:text-white text-xs opacity-60 group-hover:opacity-100"
+                  aria-label="Delete task"
+                >
+                  ✕
+                </button>
               </label>
             ))}
           </div>

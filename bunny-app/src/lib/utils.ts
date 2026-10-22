@@ -50,19 +50,45 @@ export function formatDate(d: Date): string {
   return `${days[d.getDay()]}, ${months[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
 }
 
-/** De-dup overlapping transcript chunks. */
+/**
+ * Merge a streamed transcript chunk into the running text. Live API chunks
+ * are deltas that carry their own spacing, so they're concatenated as-is;
+ * a chunk that repeats the tail of the text (re-sent overlap) is trimmed.
+ */
 export function dedupTranscript(prev: string, next: string): string {
   if (!prev) return next;
   if (!next) return prev;
-  if (prev === next) return prev;
-  // Try to detect overlap where end of prev matches start of next
   const max = Math.min(prev.length, next.length, 200);
   for (let i = max; i >= 10; i--) {
-    if (prev.slice(-i) === next.slice(0, i)) {
-      return prev + next.slice(i);
-    }
+    if (prev.slice(-i) === next.slice(0, i)) return prev + next.slice(i);
   }
-  // Otherwise: append with a space if it looks like continuation
-  if (prev.endsWith(" ") || next.startsWith(" ")) return (prev + next).trim() + " ";
-  return prev + " " + next;
+  return (prev + next).replace(/\s{2,}/g, " ");
+}
+
+const NOT_NAMES = new Set(
+  ("bunny hey hi hello ok okay good fine great what who where when why how the a an you your doing here back " +
+    "sorry just so very really not gonna going tired bored hungry sad happy busy ready sure alright cool done home " +
+    "listening trying looking working talking feeling thinking from in on at with also still well better glad excited " +
+    "nothing asking telling saying sleepy angry confused lost free new late early single").split(" ")
+);
+
+/**
+ * Guess the user's name from what they said ("my name is X", "call me X",
+ * "I'm X"). Deliberately conservative: false positives rename the user.
+ */
+export function extractName(text: string): string | null {
+  const t = text.trim();
+  if (!t || t.length > 80) return null;
+  const strong = t.match(/\b(?:my name(?:'s| is)|call me|you can call me)\s+([a-zÀ-ɏ'-]{2,20}(?:\s+[a-zÀ-ɏ'-]{2,20})?)/i);
+  const weak = !strong && t.split(/\s+/).length <= 4 ? t.match(/^(?:hi|hey|hello)?[,\s]*(?:i'm|i am|this is)\s+([a-zÀ-ɏ'-]{2,20})[.!]?$/i) : null;
+  const m = strong || weak;
+  if (!m) return null;
+  const words = m[1]
+    .split(/\s+/)
+    .filter((w) => w && !/^(sir|ma'am|bro|and|but)$/i.test(w));
+  if (!words.length || NOT_NAMES.has(words[0].toLowerCase())) return null;
+  return words
+    .slice(0, 2)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+    .join(" ");
 }

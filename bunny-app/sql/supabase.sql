@@ -1,4 +1,4 @@
--- Cute Female Bunny — Supabase schema
+-- BUNNY — Supabase schema
 -- Run this once in the SQL editor of your Supabase project.
 
 create extension if not exists "pgcrypto";

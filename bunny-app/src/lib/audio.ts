@@ -1,164 +1,140 @@
 /**
- * AudioStreamer — handles microphone capture and PCM playback through the
- * Web Audio API. Works on top of an AudioContext that is created lazily on
- * first user gesture to comply with browser autoplay policies.
+ * AudioStreamer — microphone capture (16 kHz PCM) and gapless PCM playback
+ * through the Web Audio API.
+ *
+ * Mic and playback use separate AudioContexts: capture runs at the device's
+ * native rate (Firefox refuses to connect a mic to a context at another rate)
+ * and playback runs at 24 kHz to match Gemini's output.
+ *
+ * Both paths go through an AnalyserNode so the avatar can lip-sync and react
+ * to the user's voice via getOutputLevel() / getMicLevel().
  */
 export class AudioStreamer {
   private ctx: AudioContext | null = null;
+  private outGain: GainNode | null = null;
+  private outAnalyser: AnalyserNode | null = null;
+  private sources = new Set<AudioBufferSourceNode>();
+  private nextStartTime = 0;
+
+  private micCtx: AudioContext | null = null;
   private micStream: MediaStream | null = null;
   private micNode: AudioWorkletNode | ScriptProcessorNode | null = null;
   private micSource: MediaStreamAudioSourceNode | null = null;
-  private analyser: AnalyserNode | null = null;
-  private levelCallback: ((l: number) => void) | null = null;
-  private playing = false;
-  private nextStartTime = 0;
-  private activeSource: AudioBufferSourceNode | null = null;
+  private micAnalyser: AnalyserNode | null = null;
+
+  private levelBuf = new Uint8Array(512);
+
+  private static AC(): typeof AudioContext {
+    return (window.AudioContext || (window as any).webkitAudioContext) as typeof AudioContext;
+  }
 
   private ensureCtx(): AudioContext {
     if (!this.ctx) {
-      const AC = (window.AudioContext || (window as any).webkitAudioContext) as typeof AudioContext;
-      this.ctx = new AC({ sampleRate: 24000 });
+      const AC = AudioStreamer.AC();
+      try {
+        this.ctx = new AC({ sampleRate: 24000 });
+      } catch {
+        this.ctx = new AC();
+      }
+      this.outAnalyser = this.ctx.createAnalyser();
+      this.outAnalyser.fftSize = 512;
+      this.outGain = this.ctx.createGain();
+      this.outGain.connect(this.outAnalyser);
+      this.outAnalyser.connect(this.ctx.destination);
     }
-    if (this.ctx.state === "suspended") {
-      this.ctx.resume().catch(() => {});
-    }
+    if (this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
     return this.ctx;
   }
 
-  async startMic(
-    onPcm: (buf: ArrayBuffer) => void,
-    onLevel?: (l: number) => void
-  ): Promise<void> {
+  /** Call from a user gesture so later (async) playback isn't autoplay-blocked. */
+  prime(): void {
+    this.ensureCtx();
+  }
+
+  async startMic(onPcm: (buf: ArrayBuffer) => void): Promise<void> {
     if (this.micStream) return;
-    const ctx = this.ensureCtx();
+    const AC = AudioStreamer.AC();
+    const ctx = (this.micCtx = new AC());
+    if (ctx.state === "suspended") await ctx.resume().catch(() => {});
 
     this.micStream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        channelCount: 1,
-        sampleRate: 16000,
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
+    // stop() may have been called while the permission prompt was open
+    if (this.micCtx !== ctx) {
+      this.micStream.getTracks().forEach((t) => t.stop());
+      this.micStream = null;
+      return;
+    }
 
     this.micSource = ctx.createMediaStreamSource(this.micStream);
+    this.micAnalyser = ctx.createAnalyser();
+    this.micAnalyser.fftSize = 512;
+    this.micSource.connect(this.micAnalyser);
 
-    this.analyser = ctx.createAnalyser();
-    this.analyser.fftSize = 512;
-    this.micSource.connect(this.analyser);
-    this.levelCallback = onLevel || null;
-
-    const targetRate = 16000;
-    const sourceRate = ctx.sampleRate;
-    const ratio = sourceRate / targetRate;
-
+    const ratio = ctx.sampleRate / 16000;
+    const url = URL.createObjectURL(new Blob([WORKLET], { type: "application/javascript" }));
     try {
-      await ctx.audioWorklet.addModule(this.workletUrl());
-      const node = new AudioWorkletNode(ctx, "pcm-downsampler");
-      node.port.postMessage({ ratio });
+      await ctx.audioWorklet.addModule(url);
+      const node = new AudioWorkletNode(ctx, "pcm-downsampler", { processorOptions: { ratio } });
       node.port.onmessage = (e: MessageEvent) => {
-        if (e.data?.pcm) onPcm(e.data.pcm as ArrayBuffer);
+        if (e.data instanceof ArrayBuffer) onPcm(e.data);
       };
       this.micSource.connect(node);
       this.micNode = node;
     } catch {
+      // Older browsers: ScriptProcessor fallback, ~100 ms chunks
       const proc = ctx.createScriptProcessor(4096, 1, 1);
-      let ring: Float32Array[] = [];
-      proc.onaudioprocess = (e) => {
-        const ch = e.inputBuffer.getChannelData(0);
-        ring.push(new Float32Array(ch));
-        const total = ring.reduce((s, a) => s + a.length, 0);
-        if (total >= sourceRate * 0.05) {
-          const merged = new Float32Array(total);
-          let o = 0;
-          for (const a of ring) {
-            merged.set(a, o);
-            o += a.length;
-          }
-          ring = [];
-          const pcm = downsampleToInt16(merged, ratio);
-          const ab = new ArrayBuffer(pcm.byteLength);
-          new Uint8Array(ab).set(new Uint8Array(pcm.buffer));
-          onPcm(ab);
-        }
-      };
+      const down = new Downsampler(ratio, onPcm);
+      proc.onaudioprocess = (e) => down.push(e.inputBuffer.getChannelData(0));
       this.micSource.connect(proc);
+      proc.connect(ctx.destination); // required for onaudioprocess to fire in Chrome
       this.micNode = proc;
+    } finally {
+      URL.revokeObjectURL(url);
     }
-
-    this.tickLevel();
   }
 
-  private tickLevel = () => {
-    if (!this.analyser || !this.levelCallback) return;
-    const buf = new Uint8Array(this.analyser.fftSize);
-    const draw = () => {
-      if (!this.analyser || !this.levelCallback) return;
-      this.analyser.getByteTimeDomainData(buf);
-      let sum = 0;
-      for (let i = 0; i < buf.length; i++) {
-        const v = (buf[i] - 128) / 128;
-        sum += v * v;
-      }
-      const rms = Math.sqrt(sum / buf.length);
-      this.levelCallback(Math.min(1, rms * 2.5));
-      requestAnimationFrame(draw);
-    };
-    draw();
-  };
+  private rms(an: AnalyserNode | null): number {
+    if (!an) return 0;
+    an.getByteTimeDomainData(this.levelBuf);
+    let sum = 0;
+    for (let i = 0; i < this.levelBuf.length; i++) {
+      const v = (this.levelBuf[i] - 128) / 128;
+      sum += v * v;
+    }
+    return Math.min(1, Math.sqrt(sum / this.levelBuf.length) * 3);
+  }
 
-  private workletUrl(): string {
-    const code = `
-      class PCMDown extends AudioWorkletProcessor {
-        constructor() {
-          super();
-          this.ratio = 1;
-          this.acc = [];
-          this.accLen = 0;
-          this.port.onmessage = (e) => {
-            if (typeof e.data.ratio === 'number') this.ratio = e.data.ratio;
-          };
-        }
-        process(inputs) {
-          const ch = inputs[0]?.[0];
-          if (!ch) return true;
-          const target = Math.floor(ch.length / this.ratio);
-          const out = new Int16Array(target);
-          for (let i = 0; i < target; i++) {
-            const idx = Math.floor(i * this.ratio);
-            let s = ch[idx];
-            s = Math.max(-1, Math.min(1, s));
-            out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-          }
-          this.port.postMessage({ pcm: out.buffer }, [out.buffer]);
-          return true;
-        }
-      }
-      registerProcessor('pcm-downsampler', PCMDown);
-    `;
-    const blob = new Blob([code], { type: "application/javascript" });
-    return URL.createObjectURL(blob);
+  getOutputLevel(): number {
+    return this.sources.size ? this.rms(this.outAnalyser) : 0;
+  }
+
+  getMicLevel(): number {
+    return this.rms(this.micAnalyser);
   }
 
   stopMic(): void {
     try {
-      this.micNode && (this.micNode as any).disconnect?.();
+      this.micNode?.disconnect();
     } catch {}
-    this.micNode = null;
     try {
       this.micSource?.disconnect();
     } catch {}
-    this.micSource = null;
     this.micStream?.getTracks().forEach((t) => t.stop());
+    this.micCtx?.close().catch(() => {});
+    this.micNode = null;
+    this.micSource = null;
     this.micStream = null;
-    this.analyser = null;
-    this.levelCallback = null;
+    this.micAnalyser = null;
+    this.micCtx = null;
   }
 
-  playPcm(pcm16: ArrayBuffer, sampleRate = 24000): void {
+  /** Queue a chunk of 16-bit PCM for gapless playback. Returns its duration in seconds. */
+  playPcm(pcm16: ArrayBuffer, sampleRate = 24000): number {
     const ctx = this.ensureCtx();
-    const int16 = new Int16Array(pcm16);
+    const int16 = new Int16Array(pcm16, 0, Math.floor(pcm16.byteLength / 2));
+    if (!int16.length) return 0;
     const f32 = new Float32Array(int16.length);
     for (let i = 0; i < int16.length; i++) f32[i] = int16[i] / 0x8000;
 
@@ -167,54 +143,94 @@ export class AudioStreamer {
 
     const src = ctx.createBufferSource();
     src.buffer = buf;
-    src.connect(ctx.destination);
-    const now = ctx.currentTime;
-    const start = Math.max(now, this.nextStartTime);
+    src.connect(this.outGain!);
+    const start = Math.max(ctx.currentTime + 0.02, this.nextStartTime);
     src.start(start);
     this.nextStartTime = start + buf.duration;
-    this.activeSource = src;
-    this.playing = true;
+    this.sources.add(src);
+    src.onended = () => this.sources.delete(src);
+    return buf.duration;
   }
 
+  /** Immediately silence everything queued (used for barge-in / stop). */
   stopPlayback(): void {
-    try {
-      this.activeSource?.stop();
-    } catch {}
-    this.activeSource = null;
+    this.sources.forEach((s) => {
+      try {
+        s.stop();
+      } catch {}
+    });
+    this.sources.clear();
     this.nextStartTime = 0;
-    this.playing = false;
   }
 
   isPlaying(): boolean {
-    return this.playing;
+    return this.sources.size > 0;
   }
 
+  /** Release the mic and both AudioContexts (browsers cap how many can exist). */
   stop(): void {
     this.stopMic();
     this.stopPlayback();
-    if (this.ctx) {
-      this.ctx.close().catch(() => {});
-      this.ctx = null;
-    }
+    this.ctx?.close().catch(() => {});
+    this.ctx = null;
+    this.outGain = null;
+    this.outAnalyser = null;
   }
 }
 
-function downsampleToInt16(input: Float32Array, ratio: number): Int16Array {
-  const target = Math.floor(input.length / ratio);
-  const out = new Int16Array(target);
-  for (let i = 0; i < target; i++) {
-    let s = input[Math.floor(i * ratio)];
-    s = Math.max(-1, Math.min(1, s));
-    out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+/** Decimates float audio to 16 kHz Int16, emitting ~100 ms chunks. */
+class Downsampler {
+  private pos = 0;
+  private out = new Int16Array(1600);
+  private len = 0;
+  constructor(private ratio: number, private emit: (buf: ArrayBuffer) => void) {}
+  push(ch: Float32Array) {
+    while (this.pos < ch.length) {
+      const s = Math.max(-1, Math.min(1, ch[Math.floor(this.pos)]));
+      this.out[this.len++] = s < 0 ? s * 0x8000 : s * 0x7fff;
+      if (this.len === this.out.length) {
+        this.emit(this.out.slice().buffer);
+        this.len = 0;
+      }
+      this.pos += this.ratio;
+    }
+    this.pos -= ch.length;
   }
-  return out;
 }
+
+const WORKLET = `
+class PCMDown extends AudioWorkletProcessor {
+  constructor(options) {
+    super();
+    this.ratio = (options.processorOptions && options.processorOptions.ratio) || 1;
+    this.pos = 0;
+    this.out = new Int16Array(1600);
+    this.len = 0;
+  }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (!ch) return true;
+    while (this.pos < ch.length) {
+      let s = ch[Math.floor(this.pos)];
+      s = s < -1 ? -1 : s > 1 ? 1 : s;
+      this.out[this.len++] = s < 0 ? s * 0x8000 : s * 0x7fff;
+      if (this.len === this.out.length) {
+        const chunk = this.out.slice().buffer;
+        this.port.postMessage(chunk, [chunk]);
+        this.len = 0;
+      }
+      this.pos += this.ratio;
+    }
+    this.pos -= ch.length;
+    return true;
+  }
+}
+registerProcessor('pcm-downsampler', PCMDown);
+`;
 
 export function base64ToArrayBuffer(b64: string): ArrayBuffer {
   const bin = atob(b64);
-  const len = bin.length;
-  const out = new ArrayBuffer(len);
-  const view = new Uint8Array(out);
-  for (let i = 0; i < len; i++) view[i] = bin.charCodeAt(i);
-  return out;
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out.buffer;
 }

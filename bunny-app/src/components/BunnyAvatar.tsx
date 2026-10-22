@@ -1,226 +1,488 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ConnState } from "../types";
+import type { Outfit } from "../lib/outfits";
+import { outfitArt, TORSO } from "./BunnyOutfit";
+
+export interface AudioLevels {
+  speak: number; // 0..1 — Bunny's voice output
+  mic: number; // 0..1 — user's microphone
+}
 
 interface Props {
   state: ConnState;
-  speakerLevel: number; // 0..1
-  micLevel: number; // 0..1
+  outfit: Outfit;
+  accent?: string;
+  userName?: string | null;
+  /** Polled every animation frame — keeps audio levels out of React state. */
+  getLevels?: () => AudioLevels;
+  /** Hide the status pill (used on the lock screen). */
+  compact?: boolean;
 }
 
-/**
- * Fluffy Pink Bunny avatar — matching the reference image.
- * Cute, pink, big ears, neon ring, large sparkling eyes.
- * Built entirely in SVG so it stays sharp at every size.
- *
- * Lip-sync is driven by `speakerLevel` (RMS-style, 0..1).
- */
-export default function BunnyAvatar({ state, speakerLevel, micLevel }: Props) {
+type Pt = [number, number];
+
+const LINE = "#e29ab7";
+const EYE_DARK = "#2b0e25";
+const EYES: Pt[] = [
+  [198, 300],
+  [302, 300],
+];
+// Ear rest pose: base point, angle (rad, 0 = straight up), bend at the middle.
+const EAR_REST = [
+  { base: [200, 206] as Pt, a: -0.24, b: -0.06 },
+  { base: [300, 206] as Pt, a: 0.3, b: 0.55 }, // the cute floppy one
+];
+const EAR_LEN = 188;
+const EAR_W = 76;
+
+const HEAD =
+  "M 250 178 C 330 178 380 225 380 292 C 380 340 372 378 330 396 C 300 410 275 412 250 412 " +
+  "C 225 412 200 410 170 396 C 128 378 120 340 120 292 C 120 225 170 178 250 178 Z";
+
+/** Bezier outline for a bendable ear from its spine (base → middle → tip). */
+function earGeometry(base: Pt, a: number, b: number, len: number, w: number) {
+  const dir = (t: number): Pt => [Math.sin(t), -Math.cos(t)];
+  const perp = (t: number): Pt => [Math.cos(t), Math.sin(t)];
+  const add = (p: Pt, v: Pt, k: number): Pt => [p[0] + v[0] * k, p[1] + v[1] * k];
+  const a1 = a + b / 2;
+  const a2 = a + b;
+  const mid = add(base, dir(a), len * 0.5);
+  const tip = add(mid, dir(a2), len * 0.5);
+  const w0 = (w * 0.62) / 2;
+  const w1 = w / 2;
+  const L0 = add(base, perp(a), -w0);
+  const R0 = add(base, perp(a), w0);
+  const L1 = add(mid, perp(a1), -w1);
+  const R1 = add(mid, perp(a1), w1);
+  const tl = add(add(tip, perp(a2), -w1), dir(a2), w * 0.14);
+  const tr = add(add(tip, perp(a2), w1), dir(a2), w * 0.14);
+  const f = (p: Pt) => `${p[0].toFixed(1)} ${p[1].toFixed(1)}`;
+  const d =
+    `M ${f(L0)} C ${f(add(L0, dir(a), len * 0.18))} ${f(add(L1, dir(a1), -len * 0.16))} ${f(L1)} ` +
+    `C ${f(add(L1, dir(a1), len * 0.2))} ${f(tl)} ${f(tip)} ` +
+    `C ${f(tr)} ${f(add(R1, dir(a1), len * 0.2))} ${f(R1)} ` +
+    `C ${f(add(R1, dir(a1), -len * 0.16))} ${f(add(R0, dir(a), len * 0.18))} ${f(R0)} Z`;
+  return { d, mid, angle: (a1 * 180) / Math.PI };
+}
+
+export default function BunnyAvatar({ state, outfit, accent = "#ff5ec4", userName, getLevels, compact }: Props) {
+  const uid = "bn" + useId().replace(/[^a-zA-Z0-9]/g, "");
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
+  const bodyRef = useRef<SVGGElement>(null);
   const headRef = useRef<SVGGElement>(null);
-  const leftEarRef = useRef<SVGGElement>(null);
-  const rightEarRef = useRef<SVGGElement>(null);
-  const mouthRef = useRef<SVGPathElement>(null);
-  const [blink, setBlink] = useState(false);
+  const earOuter = [useRef<SVGPathElement>(null), useRef<SVGPathElement>(null)];
+  const earInner = [useRef<SVGPathElement>(null), useRef<SVGPathElement>(null)];
+  const earAcc = [useRef<SVGGElement>(null), useRef<SVGGElement>(null)];
+  const eyeOpen = [useRef<SVGGElement>(null), useRef<SVGGElement>(null)];
+  const iris = [useRef<SVGGElement>(null), useRef<SVGGElement>(null)];
+  const happyRef = useRef<SVGGElement>(null);
+  const browsRef = useRef<SVGGElement>(null);
+  const mouthIdle = useRef<SVGPathElement>(null);
+  const mouthOpen = useRef<SVGPathElement>(null);
+  const tongue = useRef<SVGEllipseElement>(null);
+  const blushRef = useRef<SVGGElement>(null);
+  const haloRef = useRef<SVGCircleElement>(null);
 
-  // Natural blink every few seconds
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const levelsRef = useRef(getLevels);
+  levelsRef.current = getLevels;
+  const boopRef = useRef({ at: -10, pending: false });
+
+  const [hearts, setHearts] = useState<{ id: number; x: number; r: number }[]>([]);
+  const [popKey, setPopKey] = useState(0);
+  useEffect(() => setPopKey((k) => k + 1), [outfit.id]);
+
+  const art = useMemo(() => outfitArt(outfit.id, outfit.colors, uid), [outfit, uid]);
+
+  // Single persistent animation loop — reads props through refs, writes SVG attributes directly.
   useEffect(() => {
-    let timeout: any;
-    const loop = () => {
-      setBlink(true);
-      setTimeout(() => setBlink(false), 140);
-      timeout = setTimeout(loop, 3200 + Math.random() * 2200);
+    const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const amp = reduce ? 0.3 : 1;
+    const clamp = (v: number, lo = -1, hi = 1) => Math.max(lo, Math.min(hi, v));
+
+    let ptrX = 0;
+    let ptrY = 0;
+    let lastPtr = -1e9;
+    const onPtr = (e: PointerEvent) => {
+      const r = wrapRef.current?.getBoundingClientRect();
+      if (!r) return;
+      ptrX = clamp((e.clientX - (r.left + r.width / 2)) / (r.width * 0.8));
+      ptrY = clamp((e.clientY - (r.top + r.height * 0.6)) / (r.height * 0.8));
+      lastPtr = performance.now();
     };
-    timeout = setTimeout(loop, 1500);
-    return () => clearTimeout(timeout);
-  }, []);
+    window.addEventListener("pointermove", onPtr, { passive: true });
 
-  // Gentle head sway driven by speaker/mic
-  useEffect(() => {
     let raf = 0;
+    let last = performance.now();
     let t = 0;
-    const step = () => {
-      t += 0.016;
-      const sway = Math.sin(t * 1.2) * 1.4 + (micLevel - speakerLevel) * 4;
-      const tilt = Math.cos(t * 0.9) * 1.2 + (speakerLevel - micLevel) * 3;
-      if (headRef.current) {
-        headRef.current.setAttribute("transform", `rotate(${tilt.toFixed(2)} 250 280) translate(${sway.toFixed(2)} 0)`);
-      }
-      const ear = Math.sin(t * 1.6) * (state === "speaking" ? 8 : 4);
-      if (leftEarRef.current)
-        leftEarRef.current.setAttribute("transform", `rotate(${(ear - 5).toFixed(2)} 150 140)`);
-      if (rightEarRef.current)
-        rightEarRef.current.setAttribute("transform", `rotate(${(-ear + 5).toFixed(2)} 350 140)`);
+    let gx = 0, gy = 0, idleGX = 0, idleGY = 0, nextSaccade = 0;
+    let speak = 0, mic = 0, mouth = 0;
+    let tilt = 0, prevTilt = 0, bob = 0, perk = 0, brow = 0;
+    let blinkAt = -1, nextBlink = 1.2, dbl = false;
+    let happy = 0, happyUntil = 0, nextHappy = 2;
+    let nextTwitch = 2.5;
+    const ears = [
+      { a: 0, va: 0, b: 0, vb: 0 },
+      { a: 0, va: 0, b: 0, vb: 0 },
+    ];
 
-      // Mouth shape: open based on speakerLevel
-      if (mouthRef.current) {
-        const lv = Math.max(0, speakerLevel * 1.5);
-        const w = 16 + lv * 12;
-        const h = lv * 18;
-        mouthRef.current.setAttribute("d", `M ${250 - w / 2} 336 Q 250 ${336 + h} ${250 + w / 2} 336 Z`);
+    const step = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      t += dt;
+      const wall = now / 1000;
+      const st = stateRef.current;
+      const speaking = st === "speaking";
+      const listening = st === "listening";
+      const connecting = st === "connecting";
+
+      const lv = levelsRef.current?.() ?? { speak: 0, mic: 0 };
+      speak += (lv.speak - speak) * (lv.speak > speak ? 0.55 : 0.2);
+      mic += (lv.mic - mic) * 0.2;
+
+      // Boop (tap) reaction
+      const boop = boopRef.current;
+      if (boop.pending) {
+        boop.pending = false;
+        boop.at = wall;
+        happyUntil = t + 1.3;
+        ears[0].va -= 3;
+        ears[1].va += 3;
+        ears[1].vb -= 5;
       }
+      const boopAge = wall - boop.at;
+      const squash = boopAge < 0.7 ? Math.sin((boopAge / 0.7) * Math.PI) * Math.exp(-boopAge * 3) : 0;
+
+      // Gaze: follow the pointer, otherwise glance around
+      let tgx: number, tgy: number;
+      if (now - lastPtr < 2500) {
+        tgx = ptrX;
+        tgy = ptrY;
+      } else {
+        if (t > nextSaccade) {
+          const centre = Math.random() < 0.4;
+          idleGX = centre ? 0 : (Math.random() * 2 - 1) * 0.75;
+          idleGY = centre ? 0 : (Math.random() * 2 - 1) * 0.45;
+          nextSaccade = t + 1.4 + Math.random() * 2.6;
+        }
+        tgx = idleGX;
+        tgy = idleGY;
+      }
+      if (speaking) {
+        tgx *= 0.35;
+        tgy *= 0.35;
+      }
+      const gk = Math.min(1, dt * 12);
+      gx += (tgx - gx) * gk;
+      gy += (tgy - gy) * gk;
+
+      // Head & body
+      const breathe = Math.sin(t * 1.7);
+      const targetTilt =
+        (gx * 4 + Math.sin(t * 0.65) * 1.8 + (listening ? 6 : 0) + (speaking ? Math.sin(t * 2.2) * 2.4 : 0)) * amp;
+      prevTilt = tilt;
+      tilt += (targetTilt - tilt) * Math.min(1, dt * 3);
+      const tiltVel = (tilt - prevTilt) / Math.max(dt, 0.001);
+      const targetBob = (breathe * 2.2 - speak * 6 - mic * 2.5) * amp;
+      bob += (targetBob - bob) * Math.min(1, dt * 10);
+
+      const sx = 1 + squash * 0.06;
+      const sy = 1 - squash * 0.08;
+      headRef.current?.setAttribute(
+        "transform",
+        `translate(${(gx * 6 * amp).toFixed(2)} ${bob.toFixed(2)}) rotate(${tilt.toFixed(2)} 250 360) ` +
+          `translate(250 410) scale(${sx.toFixed(3)} ${sy.toFixed(3)}) translate(-250 -410)`
+      );
+      bodyRef.current?.setAttribute(
+        "transform",
+        `rotate(${(-tilt * 0.22).toFixed(2)} 250 520) translate(250 500) scale(${(1 + breathe * 0.006 * amp).toFixed(4)} ${(1 + breathe * 0.014 * amp).toFixed(4)}) translate(-250 -500)`
+      );
+
+      // Ears: damped springs, perk up when listening, droop when sleepy
+      const perkTarget = listening ? 1 : speaking ? 0.35 + speak * 0.6 : connecting ? -0.7 : 0;
+      perk += (perkTarget - perk) * Math.min(1, dt * 4);
+      if (t > nextTwitch && !reduce) {
+        const e = ears[Math.random() < 0.5 ? 0 : 1];
+        e.va += (Math.random() < 0.5 ? -1 : 1) * 2.4;
+        e.vb += 3;
+        nextTwitch = t + 2.5 + Math.random() * 4.5;
+      }
+      ears.forEach((e, i) => {
+        const side = i === 0 ? -1 : 1;
+        const ta =
+          side * -perk * 0.1 + Math.sin(t * 1.3 + i * 2) * 0.03 * amp + side * speak * Math.sin(t * 10 + i) * 0.05 - tiltVel * 0.0025;
+        const tb = i === 1 ? -perk * 0.42 : -perk * 0.06 + Math.max(0, -perk) * 0.25 * side;
+        e.va += ((ta - e.a) * 70 - e.va * 9) * dt;
+        e.vb += ((tb - e.b) * 55 - e.vb * 7) * dt;
+        e.a += e.va * dt;
+        e.b += e.vb * dt;
+        const rest = EAR_REST[i];
+        const outer = earGeometry(rest.base, rest.a + e.a, rest.b + e.b, EAR_LEN, EAR_W);
+        const innerBase: Pt = [
+          rest.base[0] + Math.sin(rest.a + e.a) * 16,
+          rest.base[1] - Math.cos(rest.a + e.a) * 16,
+        ];
+        const inner = earGeometry(innerBase, rest.a + e.a, rest.b + e.b, EAR_LEN * 0.8, EAR_W * 0.5);
+        earOuter[i].current?.setAttribute("d", outer.d);
+        earInner[i].current?.setAttribute("d", inner.d);
+        earAcc[i].current?.setAttribute(
+          "transform",
+          `translate(${outer.mid[0].toFixed(1)} ${outer.mid[1].toFixed(1)}) rotate(${outer.angle.toFixed(1)})`
+        );
+      });
+
+      // Blink (with the occasional double blink)
+      if (t > nextBlink && blinkAt < 0) {
+        blinkAt = t;
+        dbl = Math.random() < 0.25;
+        nextBlink = t + 2.2 + Math.random() * 3.4;
+      }
+      let lid = 1;
+      if (blinkAt >= 0) {
+        const bt = t - blinkAt;
+        const dur = 0.15;
+        if (bt < dur) lid = 1 - Math.sin((bt / dur) * Math.PI);
+        else if (dbl && bt > 0.24 && bt < 0.24 + dur) lid = 1 - Math.sin(((bt - 0.24) / dur) * Math.PI);
+        else if (bt > (dbl ? 0.24 + dur : dur)) blinkAt = -1;
+      }
+      if (connecting) lid = Math.min(lid, 0.5 + Math.sin(t * 2.4) * 0.12);
+
+      // Happy ^^ eyes: on boop, and now and then while chatting
+      if (speaking && t > nextHappy && speak > 0.25) {
+        happyUntil = t + 1.1;
+        nextHappy = t + 3.5 + Math.random() * 4;
+      }
+      happy += ((t < happyUntil ? 1 : 0) - happy) * Math.min(1, dt * 14);
+
+      const eyeScale = Math.max(0.06, lid) * (1 - happy * 0.94);
+      EYES.forEach(([cx, cy], i) => {
+        eyeOpen[i].current?.setAttribute(
+          "transform",
+          `translate(${cx} ${cy}) scale(1 ${eyeScale.toFixed(3)}) translate(${-cx} ${-cy})`
+        );
+        eyeOpen[i].current?.setAttribute("opacity", (1 - happy).toFixed(2));
+        iris[i].current?.setAttribute("transform", `translate(${(gx * 8).toFixed(2)} ${(gy * 6).toFixed(2)})`);
+      });
+      happyRef.current?.setAttribute("opacity", happy.toFixed(2));
+
+      const browTarget = listening ? -6 : connecting ? 3 : speaking ? -speak * 5 : 0;
+      brow += (browTarget - brow) * Math.min(1, dt * 8);
+      browsRef.current?.setAttribute("transform", `translate(0 ${brow.toFixed(2)})`);
+
+      // Lip-sync
+      const mTarget = speaking ? clamp(speak * 1.5, 0, 1) : boopAge < 0.9 ? 0.35 : 0;
+      mouth += (mTarget - mouth) * 0.4;
+      if (mouthOpen.current && tongue.current && mouthIdle.current) {
+        const m = mouth;
+        const wob = Math.sin(t * 15) * m * 1.6;
+        const w = 9 + 9 * m + wob;
+        const h = 3 + 17 * m;
+        const cy = 348;
+        mouthOpen.current.setAttribute(
+          "d",
+          `M ${250 - w} ${cy} Q 250 ${cy - 2 - m * 3} ${250 + w} ${cy} Q ${250 + w * 0.9} ${cy + h} 250 ${cy + h} Q ${250 - w * 0.9} ${cy + h} ${250 - w} ${cy} Z`
+        );
+        tongue.current.setAttribute("cy", (cy + h * 0.74).toFixed(1));
+        tongue.current.setAttribute("rx", (w * 0.55).toFixed(1));
+        tongue.current.setAttribute("ry", Math.max(0.5, h * 0.3).toFixed(1));
+        const open = m > 0.05 ? 1 : 0;
+        mouthOpen.current.parentElement?.setAttribute("opacity", String(open));
+        mouthIdle.current.setAttribute("opacity", String(1 - open));
+      }
+
+      blushRef.current?.setAttribute("opacity", (0.55 + happy * 0.35 + (listening ? 0.1 : 0)).toFixed(2));
+      haloRef.current?.setAttribute("r", (204 + speak * 10).toFixed(1));
+      svgRef.current?.style.setProperty("--lvl", speak.toFixed(3));
 
       raf = requestAnimationFrame(step);
     };
     raf = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(raf);
-  }, [speakerLevel, micLevel, state]);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("pointermove", onPtr);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const eyeOpen = !blink;
+  const onBoop = () => {
+    boopRef.current.pending = true;
+    const batch = Array.from({ length: 4 }, (_, i) => ({
+      id: Date.now() + i + Math.random(),
+      x: 30 + Math.random() * 40,
+      r: Math.random() * 40 - 20,
+    }));
+    setHearts((h) => [...h, ...batch].slice(-16));
+    const ids = new Set(batch.map((b) => b.id));
+    setTimeout(() => setHearts((h) => h.filter((x) => !ids.has(x.id))), 1500);
+  };
 
-  // Background ring glow based on state
-  const halo =
-    state === "speaking"
-      ? "#ff5ec4"
-      : state === "listening"
-      ? "#3aa8ff"
+  const c = outfit.colors;
+  const id = (s: string) => `${uid}-${s}`;
+  const label =
+    state === "listening"
+      ? `Listening${userName ? `, ${userName}` : ""}…`
+      : state === "speaking"
+      ? "Speaking"
       : state === "connecting"
-      ? "#b76bff"
-      : "#e07fff";
+      ? "Waking up…"
+      : `Tap the mic · I'm Bunny`;
 
   return (
-    <div className="relative w-full max-w-[460px] mx-auto aspect-square">
-      <svg viewBox="0 0 500 500" className="relative w-full h-full drop-shadow-[0_20px_40px_rgba(75,29,150,0.45)]">
+    <div ref={wrapRef} className="relative w-full mx-auto aspect-square max-w-[420px] select-none">
+      <svg
+        ref={svgRef}
+        viewBox="0 0 500 500"
+        className="relative w-full h-full overflow-visible cursor-pointer"
+        style={{ filter: `drop-shadow(0 18px 36px ${accent}55)` }}
+        onPointerDown={onBoop}
+        role="img"
+        aria-label={`Bunny wearing ${outfit.name}`}
+      >
         <defs>
-          <radialGradient id="bunnyPink" cx="50%" cy="40%" r="60%">
-            <stop offset="0%" stopColor="#ffeeef" />
-            <stop offset="60%" stopColor="#ffb3d1" />
-            <stop offset="100%" stopColor="#ff9ebf" />
+          <radialGradient id={id("fur")} gradientUnits="userSpaceOnUse" cx="250" cy="250" r="280">
+            <stop offset="0%" stopColor="#ffffff" />
+            <stop offset="45%" stopColor="#fff2f7" />
+            <stop offset="80%" stopColor="#ffdbe8" />
+            <stop offset="100%" stopColor="#ffc4da" />
           </radialGradient>
-          <linearGradient id="bunnyDarkPink" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#ffb3d1" />
-            <stop offset="100%" stopColor="#ff73a8" />
+          <linearGradient id={id("inner")} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#ffa9c8" />
+            <stop offset="100%" stopColor="#ffd3e2" />
           </linearGradient>
-          <linearGradient id="bowTie" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#ff6ea6" />
-            <stop offset="100%" stopColor="#e62e6e" />
-          </linearGradient>
-          <radialGradient id="eyeGradient" cx="50%" cy="70%" r="60%">
-            <stop offset="0%" stopColor="#bc55a5" />
-            <stop offset="50%" stopColor="#5e1b4b" />
-            <stop offset="100%" stopColor="#1a0414" />
+          <radialGradient id={id("iris")} cx="50%" cy="68%" r="70%">
+            <stop offset="0%" stopColor={c.iris[0]} />
+            <stop offset="72%" stopColor={c.iris[1]} />
+            <stop offset="100%" stopColor="#12040f" />
           </radialGradient>
-          <filter id="blurCheek">
-            <feGaussianBlur stdDeviation="8" />
+          {EYES.map(([cx, cy], i) => (
+            <clipPath key={i} id={id(`eye${i}`)}>
+              <ellipse cx={cx} cy={cy} rx="27" ry="33" />
+            </clipPath>
+          ))}
+          <filter id={id("soft")} x="-50%" y="-50%" width="200%" height="200%">
+            <feGaussianBlur stdDeviation="6" />
           </filter>
         </defs>
 
-        {/* Neon Ring Background */}
-        <circle cx="250" cy="270" r="190" fill="none" stroke={halo} strokeWidth="8" opacity="0.8" style={{ filter: `drop-shadow(0 0 12px ${halo})`, transition: 'stroke 0.5s' }} />
-        <circle cx="250" cy="270" r="190" fill="none" stroke="#ffffff" strokeWidth="2" opacity="0.9" />
+        {/* Halo */}
+        <circle ref={haloRef} cx="250" cy="270" r="204" fill="none" stroke={accent} strokeWidth="6" opacity="0.55"
+          style={{ filter: `drop-shadow(0 0 14px ${accent})`, transition: "stroke 0.6s" }} />
+        <circle cx="250" cy="270" r="196" fill="none" stroke="#ffffff" strokeWidth="1.5" opacity="0.5" />
+        {state === "speaking" && (
+          <circle cx="250" cy="270" r="190" fill="none" stroke={accent} strokeWidth="2.5" opacity="0.7" className="arc-pulse" />
+        )}
+        {[[70, 110, 9], [430, 150, 7], [452, 360, 6], [48, 330, 5]].map(([x, y, r], i) => (
+          <path key={i} className="twinkle" style={{ animationDelay: `${i * 0.6}s` }}
+            transform={`translate(${x} ${y})`}
+            d={`M 0 ${-r} Q ${r * 0.18} ${-r * 0.18} ${r} 0 Q ${r * 0.18} ${r * 0.18} 0 ${r} Q ${-r * 0.18} ${r * 0.18} ${-r} 0 Q ${-r * 0.18} ${-r * 0.18} 0 ${-r} Z`}
+            fill={i % 2 ? accent : "#fff"} />
+        ))}
 
-        {/* Body (Back) */}
-        <path d="M 130 500 C 130 380 370 380 370 500 Z" fill="url(#bunnyPink)" />
-        <path d="M 170 500 C 170 420 330 420 330 500 Z" fill="#ffffff" opacity="0.25" />
-
-        {/* Ears */}
-        <g ref={leftEarRef} transform="rotate(-5 150 140)">
-          <ellipse cx="150" cy="110" rx="42" ry="140" fill="url(#bunnyPink)" />
-          <ellipse cx="150" cy="125" rx="22" ry="110" fill="url(#bunnyDarkPink)" />
+        {/* Body + outfit */}
+        <g ref={bodyRef}>
+          <path d={TORSO} fill={`url(#${id("fur")})`} stroke={LINE} strokeWidth="2" />
+          <g key={`b${popKey}`} className="outfit-pop">{art.body}</g>
         </g>
-        <g ref={rightEarRef} transform="rotate(5 350 140)">
-          <ellipse cx="350" cy="110" rx="42" ry="140" fill="url(#bunnyPink)" />
-          <ellipse cx="350" cy="125" rx="22" ry="110" fill="url(#bunnyDarkPink)" />
-        </g>
 
-        {/* Head Group */}
+        {/* Head (ears live inside so they never detach when she tilts) */}
         <g ref={headRef}>
-          {/* Head base */}
-          <ellipse cx="250" cy="300" rx="160" ry="145" fill="url(#bunnyPink)" />
-
-          {/* Forehead markings */}
-          <g fill="#ff99b8" opacity="0.8">
-            <path d="M 250 185 L 240 200 L 260 200 Z" />
-            <path d="M 215 192 L 205 207 L 225 207 Z" />
-            <path d="M 285 192 L 275 207 L 295 207 Z" />
-          </g>
-
-          {/* Cheeks */}
-          <ellipse cx="130" cy="325" rx="35" ry="25" fill="#ff73a8" opacity="0.55" filter="url(#blurCheek)" />
-          <ellipse cx="370" cy="325" rx="35" ry="25" fill="#ff73a8" opacity="0.55" filter="url(#blurCheek)" />
-          
-          {/* Sparkles on cheeks */}
-          <g fill="#fff" opacity="0.8">
-            <circle cx="115" cy="320" r="1.5" />
-            <circle cx="125" cy="315" r="1" />
-            <circle cx="135" cy="325" r="2" />
-            <circle cx="145" cy="318" r="1.5" />
-            <circle cx="385" cy="320" r="1.5" />
-            <circle cx="375" cy="315" r="1" />
-            <circle cx="365" cy="325" r="2" />
-            <circle cx="355" cy="318" r="1.5" />
-          </g>
-
-          {/* Whiskers */}
-          <g stroke="#ffffff" strokeWidth="2.5" strokeLinecap="round" opacity="0.8">
-            <path d="M 100 315 L 40 305" />
-            <path d="M 95 330 L 30 330" />
-            <path d="M 100 345 L 40 355" />
-            <path d="M 400 315 L 460 305" />
-            <path d="M 405 330 L 470 330" />
-            <path d="M 400 345 L 460 355" />
-          </g>
-
-          {/* Eyelashes */}
-          <g stroke="#260b21" strokeWidth="2.5" strokeLinecap="round">
-            <path d="M 148 270 L 136 260 M 145 285 L 132 280" />
-            <path d="M 352 270 L 364 260 M 355 285 L 368 280" />
-          </g>
-
-          {/* Left Eye */}
-          <ellipse cx="178" cy="285" rx="30" ry={eyeOpen ? 36 : 2} fill="#260b21" />
-          { eyeOpen && (
-            <g>
-              <ellipse cx="178" cy="295" rx="26" ry="18" fill="url(#eyeGradient)" />
-              {/* Big 4-point star highlight */}
-              <path d="M 178 260 Q 178 274 164 274 Q 178 274 178 288 Q 178 274 192 274 Q 178 274 178 260 Z" fill="#fff" />
-              {/* Secondary sparkles */}
-              <circle cx="168" cy="298" r="4.5" fill="#fff" opacity="0.9" />
-              <circle cx="190" cy="308" r="2.5" fill="#fff" opacity="0.8" />
+          {[0, 1].map((i) => (
+            <g key={i}>
+              <path ref={earOuter[i]} fill={`url(#${id("fur")})`} stroke={LINE} strokeWidth="2.5" strokeLinejoin="round" />
+              <path ref={earInner[i]} fill={`url(#${id("inner")})`} />
+              <g ref={earAcc[i]}>
+                <g key={`e${popKey}`} className="outfit-pop">{i === 0 ? art.earL : art.earR}</g>
+              </g>
             </g>
-          )}
+          ))}
 
-          {/* Right Eye */}
-          <ellipse cx="322" cy="285" rx="30" ry={eyeOpen ? 36 : 2} fill="#260b21" />
-          { eyeOpen && (
-            <g>
-              <ellipse cx="322" cy="295" rx="26" ry="18" fill="url(#eyeGradient)" />
-              {/* Big 4-point star highlight */}
-              <path d="M 322 260 Q 322 274 308 274 Q 322 274 322 288 Q 322 274 336 274 Q 322 274 322 260 Z" fill="#fff" />
-              {/* Secondary sparkles */}
-              <circle cx="312" cy="298" r="4.5" fill="#fff" opacity="0.9" />
-              <circle cx="334" cy="308" r="2.5" fill="#fff" opacity="0.8" />
-            </g>
-          )}
+          {/* Top tuft + cheek fluff peek out from behind the face */}
+          <path d="M 226 192 C 220 158 244 150 250 172 C 258 144 286 156 274 192 Z" fill={`url(#${id("fur")})`} stroke={LINE} strokeWidth="2.5" strokeLinejoin="round" />
+          <path d="M 128 300 Q 104 306 112 318 Q 98 328 114 334 Q 104 348 130 346 Z" fill={`url(#${id("fur")})`} stroke={LINE} strokeWidth="2.5" strokeLinejoin="round" />
+          <path d="M 372 300 Q 396 306 388 318 Q 402 328 386 334 Q 396 348 370 346 Z" fill={`url(#${id("fur")})`} stroke={LINE} strokeWidth="2.5" strokeLinejoin="round" />
 
-          {/* Nose */}
-          <ellipse cx="250" cy="320" rx="9" ry="6.5" fill="#ff73a8" />
-          <ellipse cx="250" cy="318" rx="4" ry="2.5" fill="#fff" opacity="0.7" />
+          <path d={HEAD} fill={`url(#${id("fur")})`} stroke={LINE} strokeWidth="2.5" />
+          {/* Soft fringe */}
+          <path d="M 176 222 Q 200 236 216 218 Q 234 244 252 220 Q 270 242 286 218 Q 304 234 326 220 Q 300 188 250 186 Q 202 188 176 222 Z"
+            fill="#ffe1ec" opacity="0.75" />
+          <path d="M 216 218 Q 222 206 232 200 M 252 220 Q 254 206 262 198 M 286 218 Q 290 208 298 204"
+            stroke={LINE} strokeOpacity="0.55" strokeWidth="2.2" strokeLinecap="round" fill="none" />
 
-          {/* Mouth (w shape) */}
-          <path d="M 225 332 Q 237 348 250 336 Q 263 348 275 332" stroke="#e63973" strokeWidth="4" fill="none" strokeLinecap="round" />
-          {/* Animated speaking mouth */}
-          <path ref={mouthRef} fill="#e63973" d="M 240 336 Q 250 336 260 336 Q 250 336 240 336 Z" />
-        </g>
+          {/* Blush */}
+          <g ref={blushRef} opacity="0.55">
+            <ellipse cx="160" cy="342" rx="28" ry="15" fill="#ff6fa3" filter={`url(#${id("soft")})`} />
+            <ellipse cx="340" cy="342" rx="28" ry="15" fill="#ff6fa3" filter={`url(#${id("soft")})`} />
+            <path d="M 152 336 l -5 9 M 162 336 l -5 9 M 172 336 l -5 9 M 330 336 l -5 9 M 340 336 l -5 9 M 350 336 l -5 9"
+              stroke="#ff4f8b" strokeOpacity="0.5" strokeWidth="2" strokeLinecap="round" />
+          </g>
 
-        {/* Bow Tie (Front) */}
-        <g transform="translate(0, 10)">
-          <path d="M 250 425 C 230 405 170 395 170 435 C 170 465 230 445 250 425 Z" fill="url(#bowTie)" stroke="#e63973" strokeWidth="2.5" strokeLinejoin="round" />
-          <path d="M 250 425 C 270 405 330 395 330 435 C 330 465 270 445 250 425 Z" fill="url(#bowTie)" stroke="#e63973" strokeWidth="2.5" strokeLinejoin="round" />
-          <circle cx="250" cy="425" r="16" fill="#ff4d88" stroke="#e63973" strokeWidth="2.5" />
-          <circle cx="250" cy="420" r="6" fill="#fff" opacity="0.6" />
+          {/* Brows */}
+          <g ref={browsRef} stroke="#d27ba0" strokeWidth="4" strokeLinecap="round" fill="none">
+            <path d="M 178 256 Q 194 248 210 254" />
+            <path d="M 290 254 Q 306 248 322 256" />
+          </g>
+
+          {/* Eyes */}
+          {EYES.map(([cx, cy], i) => {
+            const outer = i === 0 ? -1 : 1;
+            return (
+              <g key={i} ref={eyeOpen[i]}>
+                <ellipse cx={cx} cy={cy} rx="30" ry="36" fill={EYE_DARK} />
+                <g clipPath={`url(#${id(`eye${i}`)})`}>
+                  <g ref={iris[i]}>
+                    <ellipse cx={cx} cy={cy + 4} rx="25" ry="29" fill={`url(#${id("iris")})`} />
+                    <ellipse cx={cx} cy={cy + 6} rx="11" ry="14" fill="#14040f" />
+                    <ellipse cx={cx - 9} cy={cy - 11} rx="9" ry="11" fill="#fff" />
+                    <circle cx={cx + 10} cy={cy + 15} r="4.2" fill="#fff" opacity="0.85" />
+                    <path d={`M ${cx + 9} ${cy - 14} l 2 5 l 5 2 l -5 2 l -2 5 l -2 -5 l -5 -2 l 5 -2 Z`} fill="#fff" opacity="0.9" />
+                    <ellipse cx={cx} cy={cy + 22} rx="16" ry="6" fill={c.iris[0]} opacity="0.55" />
+                  </g>
+                </g>
+                <path d={`M ${cx - 32} ${cy - 8} Q ${cx} ${cy - 60} ${cx + 32} ${cy - 8}`}
+                  stroke={EYE_DARK} strokeWidth="6" strokeLinecap="round" fill="none" />
+                <path d={`M ${cx + outer * 28} ${cy - 22} l ${outer * 12} -9 M ${cx + outer * 31} ${cy - 12} l ${outer * 13} -3`}
+                  stroke={EYE_DARK} strokeWidth="3.5" strokeLinecap="round" />
+              </g>
+            );
+          })}
+          <g ref={happyRef} opacity="0" stroke={EYE_DARK} strokeWidth="6" strokeLinecap="round" fill="none">
+            {EYES.map(([cx, cy], i) => (
+              <path key={i} d={`M ${cx - 26} ${cy + 6} Q ${cx} ${cy - 24} ${cx + 26} ${cy + 6}`} />
+            ))}
+          </g>
+
+          {/* Nose + mouth */}
+          <path d="M 243 331 Q 250 326 257 331 Q 253 339 250 339 Q 247 339 243 331 Z" fill="#ff7fab" />
+          <path ref={mouthIdle} d="M 236 346 Q 243 355 250 347 Q 257 355 264 346"
+            stroke="#c2416f" strokeWidth="3.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+          <g opacity="0">
+            <path ref={mouthOpen} fill="#8e1f4c" stroke="#c2416f" strokeWidth="2" strokeLinejoin="round" />
+            <ellipse ref={tongue} cx="250" cy="355" rx="5" ry="2" fill="#ff7fa8" />
+          </g>
+
+          <g key={`h${popKey}`} className="outfit-pop">{art.head}</g>
         </g>
       </svg>
 
-      {/* Status pill */}
-      <div className="absolute bottom-3 left-1/2 -translate-x-1/2 glass-strong px-4 py-1.5 rounded-full text-xs uppercase tracking-[0.25em] flex items-center gap-2 text-white">
-        <span
-          className="w-2 h-2 rounded-full"
-          style={{
-            background: halo,
-            boxShadow: `0 0 10px ${halo}`
-          }}
-        />
-        {state === "disconnected" ? "Tap mic to start" : state}
+      {/* Boop hearts */}
+      <div className="pointer-events-none absolute inset-0 overflow-visible">
+        {hearts.map((h) => (
+          <svg key={h.id} viewBox="-10 -10 20 16" className="heart-rise absolute w-6 h-6"
+            style={{ left: `${h.x}%`, top: "38%", ["--r" as any]: `${h.r}deg` }}>
+            <path d="M 0 4 C -7 -1 -8 -7 -4 -8 C -2 -8.5 -0.5 -7 0 -5.5 C 0.5 -7 2 -8.5 4 -8 C 8 -7 7 -1 0 4 Z" fill={accent} />
+          </svg>
+        ))}
       </div>
+
+      {!compact && (
+        <div className="absolute top-full mt-1 left-1/2 -translate-x-1/2 glass-strong px-4 py-1.5 rounded-full text-[11px] uppercase tracking-[0.22em] flex items-center gap-2 text-white whitespace-nowrap">
+          <span className="w-2 h-2 rounded-full" style={{ background: accent, boxShadow: `0 0 10px ${accent}` }} />
+          {label}
+          <span className="text-white/50 normal-case tracking-normal">· {outfit.emoji}</span>
+        </div>
+      )}
     </div>
   );
 }

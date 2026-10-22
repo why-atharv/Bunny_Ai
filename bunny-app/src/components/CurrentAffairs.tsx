@@ -22,6 +22,15 @@ const FALLBACK_GLOBAL: Item[] = [
   { title: "WHO declares progress on malaria vaccine rollout across Africa", source: "WHO", ts: "11h" },
 ];
 
+function timeAgo(date: string | undefined): string {
+  const t = date ? Date.parse(date) : NaN; // RFC 822, e.g. "Fri, 23 Oct 2026 02:10:00 GMT"
+  if (Number.isNaN(t)) return "now";
+  const mins = Math.max(0, Math.round((Date.now() - t) / 60000));
+  if (mins < 60) return `${mins}m`;
+  if (mins < 60 * 24) return `${Math.round(mins / 60)}h`;
+  return `${Math.round(mins / 1440)}d`;
+}
+
 export default function CurrentAffairs() {
   const [tab, setTab] = useState<"local" | "global">("local");
   const [items, setItems] = useState<Item[]>(FALLBACK_INDIA);
@@ -30,30 +39,29 @@ export default function CurrentAffairs() {
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    // Try a public RSS-to-JSON feed; gracefully fall back if blocked.
-    const url =
-      tab === "local"
-        ? "https://api.allorigins.win/get?url=" + encodeURIComponent("https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en")
-        : "https://api.allorigins.win/get?url=" + encodeURIComponent("https://news.google.com/rss?hl=en-US&gl=US&ceid=US:en");
-    fetch(url)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((j) => {
+    // Google News RSS through our own origin (/news-rss → news.google.com/rss, see
+    // vite.config.ts and vercel.json); static headlines if it's unavailable.
+    const query = tab === "local" ? "hl=en-IN&gl=IN&ceid=IN:en" : "hl=en-US&gl=US&ceid=US:en";
+    fetch(`/news-rss?${query}`)
+      .then((r) => (r.ok ? r.text() : ""))
+      .then((xml) => {
         if (cancelled) return;
-        const xml: string = j?.contents || "";
-        const titles = Array.from(xml.matchAll(/<title>(?!<)([^<]{10,160})<\/title>/g))
-          .slice(1, 6)
-          .map((m) => m[1].replace(/<!\[CDATA\[|\]\]>/g, "").trim());
-        if (titles.length) {
-          setItems(
-            titles.map((t, i) => ({
-              title: t,
-              source: tab === "local" ? "India Wire" : "World Wire",
-              ts: `${i + 1}h`,
-            }))
-          );
-        } else {
-          setItems(tab === "local" ? FALLBACK_INDIA : FALLBACK_GLOBAL);
-        }
+        const doc = new DOMParser().parseFromString(xml, "text/xml");
+        const list: Item[] = Array.from(doc.querySelectorAll("item"))
+          .slice(0, 6)
+          .map((it) => {
+            const title = it.querySelector("title")?.textContent?.trim() || "";
+            const source = it.querySelector("source")?.textContent?.trim();
+            // Google News titles end with " - Source"
+            const cut = source ? title.lastIndexOf(` - ${source}`) : -1;
+            return {
+              title: cut > 0 ? title.slice(0, cut) : title,
+              source: source || (tab === "local" ? "India" : "World"),
+              ts: timeAgo(it.querySelector("pubDate")?.textContent || undefined),
+            };
+          })
+          .filter((x) => x.title.length > 8);
+        setItems(list.length ? list : tab === "local" ? FALLBACK_INDIA : FALLBACK_GLOBAL);
       })
       .catch(() => {
         if (!cancelled) setItems(tab === "local" ? FALLBACK_INDIA : FALLBACK_GLOBAL);

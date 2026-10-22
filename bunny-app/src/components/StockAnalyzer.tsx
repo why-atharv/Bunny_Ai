@@ -103,9 +103,9 @@ export default function StockAnalyzer() {
               className="w-full h-32"
               onMouseLeave={() => setHover(null)}
               onMouseMove={(e) => {
-                const r = (e.target as SVGElement).getBoundingClientRect();
+                const r = e.currentTarget.getBoundingClientRect();
                 const x = ((e.clientX - r.left) / r.width) * 300;
-                const i = Math.round((x / 300) * (series.length - 1));
+                const i = Math.max(0, Math.min(series.length - 1, Math.round((x / 300) * (series.length - 1))));
                 setHover(i);
               }}
             >
@@ -141,7 +141,7 @@ export default function StockAnalyzer() {
                   key={i}
                   className="rounded-sm"
                   style={{
-                    height: `${20 + ((p.v % 6) * 4)}%`,
+                    height: `${20 + (Math.abs(p.v) % 6) * 4}%`,
                     background: p.v >= 100 ? "#34d399" : "#fb7185",
                     opacity: 0.8,
                     alignSelf: "flex-end",

@@ -1,0 +1,9 @@
+{
+  "name": "cute-female-bunny",
+  "private": true,
+  "scripts": {
+    "dev": "npm --prefix bunny-app run dev",
+    "build": "npm --prefix bunny-app run build",
+    "preview": "npm --prefix bunny-app run preview"
+  }
+}
