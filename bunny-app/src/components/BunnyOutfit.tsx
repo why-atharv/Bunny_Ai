@@ -153,13 +153,6 @@ export function outfitArt(id: OutfitId, c: OutfitColors, uid: string): OutfitArt
           </g>
         ),
         earR: <Bow x={0} y={22} s={1.05} fill={c.accent} stroke={c.dark} />,
-        head: (
-          <g>
-            <circle cx="170" cy="226" r="5" fill="#fff" stroke="#00000022" />
-            <circle cx="183" cy="214" r="4.4" fill="#fff" stroke="#00000022" />
-            <circle cx="197" cy="205" r="3.8" fill="#fff" stroke="#00000022" />
-          </g>
-        ),
       };
 
     case "ballet":

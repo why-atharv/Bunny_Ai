@@ -1,7 +1,12 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import { useApp } from "../lib/state";
 import { BACKGROUND_THEMES } from "../lib/themes";
 import { AUTO_OUTFIT, OUTFITS, resolveOutfit } from "../lib/outfits";
+import { LANGUAGES } from "../lib/languages";
+import { wipeLocalData } from "../lib/life";
+import { ensureNotifyPermission, notifySupported } from "../lib/notify";
+import { canPromptInstall, installState, isStandalone, promptInstall } from "../lib/pwa";
+import { accountsEnabled, currentUser, deleteMyHistory, signOut } from "../lib/supabase";
 import ThemePicker from "./ThemePicker";
 
 export default function SettingsPanel({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -13,6 +18,7 @@ export default function SettingsPanel({ open, onClose }: { open: boolean; onClos
     themeId, setThemeId,
     outfitChoice, setOutfitChoice,
     connState,
+    language, setLanguage,
   } = useApp();
 
   useEffect(() => {
@@ -125,12 +131,143 @@ export default function SettingsPanel({ open, onClose }: { open: boolean; onClos
           </div>
         )}
 
-        <button onClick={lock} className="btn btn-ghost w-full text-white/70">
-          Lock & Clear Keys
-        </button>
+        <div>
+          <div className="text-xs uppercase tracking-widest text-white/60 mb-2">Language</div>
+          <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+            {LANGUAGES.map((l) => (
+              <button
+                key={l.id}
+                onClick={() => setLanguage(l.id)}
+                className={`btn text-xs px-2 py-2 ${language === l.id ? "btn-primary" : "btn-ghost"}`}
+                lang={l.speech.slice(0, 2)}
+              >
+                {l.label}
+              </button>
+            ))}
+          </div>
+          {busy && <div className="text-[11px] text-white/40 mt-1">Applies next time you tap the mic.</div>}
+        </div>
+
+        <AppAndPrivacy onLocked={onClose} lock={lock} />
       </div>
       </div>
     </div>
+  );
+}
+
+function Toggle({ on, onChange, label, hint }: { on: boolean; onChange: (v: boolean) => void; label: string; hint?: string }) {
+  return (
+    <label className="flex items-start gap-3 py-1.5 cursor-pointer">
+      <input type="checkbox" checked={on} onChange={(e) => onChange(e.target.checked)} className="mt-0.5 w-4 h-4 shrink-0" />
+      <span>
+        <span className="block text-sm">{label}</span>
+        {hint && <span className="block text-[11px] text-white/50 leading-snug">{hint}</span>}
+      </span>
+    </label>
+  );
+}
+
+function AppAndPrivacy({ lock, onLocked }: { lock: () => void; onLocked: () => void }) {
+  const { saveHistory, setSaveHistory, rememberKeys, setRememberKeys, setToast } = useApp();
+  const install = installState.use();
+  const [notif, setNotif] = useState(notifySupported() ? Notification.permission : "unsupported");
+  const [signedIn, setSignedIn] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    currentUser().then((u) => setSignedIn(u?.email ?? null));
+  }, []);
+
+  const deleteAll = async () => {
+    if (
+      !window.confirm(
+        "Delete ALL your Bunny data?\n\nThis permanently removes your tasks, reminders, expenses, notes, focus stats, settings and saved conversations" +
+          (signedIn ? " (including the copies in your account)" : "") +
+          ".\n\nThis cannot be undone."
+      )
+    )
+      return;
+    setBusy(true);
+    try {
+      await deleteMyHistory();
+      wipeLocalData();
+      await signOut();
+      setToast("All your data has been deleted 🧹");
+      lock();
+      onLocked();
+    } catch {
+      setToast("Couldn't delete your online history. Check your connection and try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <div>
+        <div className="text-xs uppercase tracking-widest text-white/60 mb-2">App</div>
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            className="btn btn-ghost text-xs"
+            disabled={install === "installed" || isStandalone()}
+            onClick={async () => {
+              if (!canPromptInstall()) {
+                setToast("Use your browser menu → \"Add to Home screen\" / \"Install app\" 📲");
+                return;
+              }
+              if (await promptInstall()) setToast("Bunny is on your home screen 🐰");
+            }}
+          >
+            {install === "installed" || isStandalone() ? "✅ Installed" : "📲 Install app"}
+          </button>
+          <button
+            className="btn btn-ghost text-xs"
+            disabled={notif === "granted" || notif === "unsupported"}
+            onClick={async () => {
+              const ok = await ensureNotifyPermission();
+              setNotif(notifySupported() ? Notification.permission : "unsupported");
+              if (!ok) setToast("Notifications are blocked. Allow them in your browser's site settings.");
+            }}
+          >
+            {notif === "granted" ? "🔔 Notifications on" : notif === "unsupported" ? "🔕 Not supported" : "🔔 Turn on reminders"}
+          </button>
+        </div>
+      </div>
+
+      <div>
+        <div className="text-xs uppercase tracking-widest text-white/60 mb-1">Privacy & data</div>
+        {accountsEnabled() && (
+          <div className="text-[11px] text-white/50 mb-1">{signedIn ? `Signed in as ${signedIn}` : "Not signed in: conversations stay on this device only."}</div>
+        )}
+        <Toggle
+          on={saveHistory}
+          onChange={setSaveHistory}
+          label="Save my conversations"
+          hint={accountsEnabled() ? "Stored in your private account so Bunny's memory count grows. Off = nothing is saved." : "Accounts aren't set up, so conversations are never stored."}
+        />
+        <Toggle
+          on={rememberKeys}
+          onChange={setRememberKeys}
+          label="Remember my API key on this device"
+          hint="Handy on your own phone. Don't turn this on for shared computers."
+        />
+        <div className="grid grid-cols-2 gap-2 mt-2">
+          <button
+            onClick={async () => {
+              await signOut();
+              lock();
+              onLocked();
+            }}
+            className="btn btn-ghost text-xs text-white/80"
+          >
+            🔒 Lock & forget keys
+          </button>
+          <button onClick={deleteAll} disabled={busy} className="btn text-xs border border-rose-400/60 bg-rose-500/15 text-rose-100 hover:bg-rose-500/25">
+            {busy ? "Deleting…" : "🗑️ Delete all my data"}
+          </button>
+        </div>
+      </div>
+    </>
   );
 }
 

@@ -1,6 +1,7 @@
 import { buildSystemPrompt, makeClient } from "./api";
 import { AudioStreamer, base64ToArrayBuffer } from "./audio";
 import { extractName } from "./utils";
+import { LIVE_TOOLS } from "./tools";
 
 export interface LiveSessionCallbacks {
   onState?: (state: "connecting" | "listening" | "speaking" | "disconnected") => void;
@@ -12,62 +13,6 @@ export interface LiveSessionCallbacks {
   onName?: (name: string) => void;
   onError?: (err: string) => void;
 }
-
-const TOOLS: any = [
-  {
-    functionDeclarations: [
-      {
-        name: "openWebsite",
-        description:
-          "Open a website in a new browser tab. Use when the user asks to visit, open, or show a webpage.",
-        parameters: {
-          type: "object",
-          properties: {
-            url: { type: "string", description: "Full URL including https://" },
-            description: { type: "string", description: "Optional short reason" },
-          },
-          required: ["url"],
-        },
-      },
-      {
-        name: "closeTab",
-        description:
-          "Close a previously opened browser tab or window (like 'youtube', 'google', etc.). Use this when the user says to close a specific tab.",
-        parameters: {
-          type: "object",
-          properties: {
-            targetName: { type: "string", description: "The name or domain of the tab to close, e.g., 'youtube'." },
-          },
-          required: ["targetName"],
-        },
-      },
-      {
-        name: "playYouTubeVideo",
-        description:
-          "Search for and play a specific video on YouTube. Use when the user asks to play a song or video.",
-        parameters: {
-          type: "object",
-          properties: {
-            searchQuery: { type: "string", description: "The name of the video or song to search for on YouTube." },
-          },
-          required: ["searchQuery"],
-        },
-      },
-      {
-        name: "searchWeb",
-        description:
-          "Search the live web and get quick info back. Use this for anything you might not know: current events, real song lyrics, prices, scores, weather, facts. Never invent facts — search instead.",
-        parameters: {
-          type: "object",
-          properties: {
-            query: { type: "string", description: "The search query." },
-          },
-          required: ["query"],
-        },
-      },
-    ],
-  },
-];
 
 const MODEL = "gemini-3.1-flash-live-preview";
 
@@ -87,7 +32,8 @@ export class LiveSession {
 
   async connect(
     sassiness: "low" | "balanced" | "extreme",
-    userName?: string | null
+    userName?: string | null,
+    language = "hinglish"
   ): Promise<void> {
     if (this.session) return;
     this.closed = false;
@@ -97,11 +43,11 @@ export class LiveSession {
         model: MODEL,
         config: {
           responseModalities: ["AUDIO" as any],
-          systemInstruction: buildSystemPrompt(sassiness, userName),
+          systemInstruction: buildSystemPrompt(sassiness, userName, language),
           speechConfig: {
             voiceConfig: { prebuiltVoiceConfig: { voiceName: "Kore" } },
           },
-          tools: TOOLS,
+          tools: LIVE_TOOLS,
           inputAudioTranscription: {},
           outputAudioTranscription: {},
         },
@@ -200,6 +146,17 @@ export class LiveSession {
       }
     } catch (e) {
       console.warn("live onmessage error", e);
+    }
+  }
+
+  /** Typed message from the text box, answered in the same voice session. */
+  sendText(text: string): boolean {
+    if (!this.session || this.closed) return false;
+    try {
+      this.session.sendClientContent({ turns: [{ role: "user", parts: [{ text }] }], turnComplete: true });
+      return true;
+    } catch {
+      return false;
     }
   }
 

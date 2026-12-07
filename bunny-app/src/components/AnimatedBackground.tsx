@@ -38,20 +38,27 @@ export default function AnimatedBackground({ themeId, sassiness = "balanced" }: 
     const speedMul = theme.speed * (sassiness === "extreme" ? 1.4 : sassiness === "low" ? 0.8 : 1.1);
 
     let waves: { y: number; amp: number; freq: number; phase: number; speed: number }[] | null = null;
-    let w = window.innerWidth;
-    let h = window.innerHeight;
+    // Size from the container, not the window: on phones the area grows when the
+    // address bar hides without a reliable window resize event.
+    const host = canvas.parentElement || document.body;
+    let w = host.clientWidth || window.innerWidth;
+    let h = host.clientHeight || window.innerHeight;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const resize = () => {
-      w = window.innerWidth;
-      h = window.innerHeight;
-      canvas.width = w * dpr;
-      canvas.height = h * dpr;
-      canvas.style.width = `${w}px`;
-      canvas.style.height = `${h}px`;
+      const nw = host.clientWidth || window.innerWidth;
+      const nh = host.clientHeight || window.innerHeight;
+      if (nw === w && nh === h && canvas.width) return;
+      w = nw;
+      h = nh;
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       waves?.forEach((wv, i) => (wv.y = h * (0.45 + i * 0.14)));
     };
+    canvas.width = 0;
     resize();
+    const ro = new ResizeObserver(resize);
+    ro.observe(host);
     window.addEventListener("resize", resize);
 
     const count = Math.round(
@@ -312,6 +319,7 @@ export default function AnimatedBackground({ themeId, sassiness = "balanced" }: 
     return () => {
       running = false;
       cancelAnimationFrame(raf);
+      ro.disconnect();
       window.removeEventListener("resize", resize);
       window.removeEventListener("mousemove", onMouse);
     };

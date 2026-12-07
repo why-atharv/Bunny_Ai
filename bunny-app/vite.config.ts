@@ -4,6 +4,8 @@ import react from "@vitejs/plugin-react";
 export default defineConfig({
   plugins: [react()],
   server: {
+    // IPv4 loopback: on Windows "localhost" binds to ::1 only, which `adb reverse` (phone testing) can't reach
+    host: "127.0.0.1",
     // Same-origin news feed in dev (mirrors the /news-rss rewrite in vercel.json)
     proxy: {
       "/news-rss": {
@@ -14,6 +16,7 @@ export default defineConfig({
     },
   },
   preview: {
+    host: "127.0.0.1",
     proxy: {
       "/news-rss": {
         target: "https://news.google.com",

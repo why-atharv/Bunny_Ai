@@ -2,9 +2,18 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🐰</text></svg>" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
-    <meta name="theme-color" content="#0b0420" />
+    <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <!-- Pinch-zoom stays enabled: blocking it fails accessibility (WCAG 1.4.4) -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#2a0a3e" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Bunny" />
+    <meta name="description" content="Cute Female Bunny: a voice AI companion with reminders, focus timer, expense tracker, study helper and fake-news checks." />
     <title>Bunny · Voice AI</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script>
@@ -195,6 +204,10 @@
       @media (prefers-reduced-motion: reduce) {
         .twinkle, .shimmer-fill, .animate-floaty { animation: none !important; }
       }
+      /* Keep content clear of phone notches and the gesture bar */
+      .safe-top { padding-top: env(safe-area-inset-top); }
+      .safe-bottom { padding-bottom: calc(env(safe-area-inset-bottom) + 0.75rem); }
+      @media (min-width: 640px) { .safe-bottom { padding-bottom: calc(env(safe-area-inset-bottom) + 1.5rem); } }
       @media (max-width: 640px) {
         .glass { backdrop-filter: blur(12px) saturate(130%); }
       }

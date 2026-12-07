@@ -22,10 +22,10 @@ interface Props {
 type Pt = [number, number];
 
 const LINE = "#e29ab7";
-const EYE_DARK = "#2b0e25";
+const EYE_DARK = "#3a1230";
 const EYES: Pt[] = [
-  [198, 300],
-  [302, 300],
+  [194, 314],
+  [306, 314],
 ];
 // Ear rest pose: base point, angle (rad, 0 = straight up), bend at the middle.
 const EAR_REST = [
@@ -78,7 +78,7 @@ export default function BunnyAvatar({ state, outfit, accent = "#ff5ec4", userNam
   const iris = [useRef<SVGGElement>(null), useRef<SVGGElement>(null)];
   const happyRef = useRef<SVGGElement>(null);
   const browsRef = useRef<SVGGElement>(null);
-  const mouthIdle = useRef<SVGPathElement>(null);
+  const mouthIdle = useRef<SVGGElement>(null);
   const mouthOpen = useRef<SVGPathElement>(null);
   const tongue = useRef<SVGEllipseElement>(null);
   const blushRef = useRef<SVGGElement>(null);
@@ -279,7 +279,7 @@ export default function BunnyAvatar({ state, outfit, accent = "#ff5ec4", userNam
         const wob = Math.sin(t * 15) * m * 1.6;
         const w = 9 + 9 * m + wob;
         const h = 3 + 17 * m;
-        const cy = 348;
+        const cy = 354;
         mouthOpen.current.setAttribute(
           "d",
           `M ${250 - w} ${cy} Q 250 ${cy - 2 - m * 3} ${250 + w} ${cy} Q ${250 + w * 0.9} ${cy + h} 250 ${cy + h} Q ${250 - w * 0.9} ${cy + h} ${250 - w} ${cy} Z`
@@ -322,12 +322,12 @@ export default function BunnyAvatar({ state, outfit, accent = "#ff5ec4", userNam
   const id = (s: string) => `${uid}-${s}`;
   const label =
     state === "listening"
-      ? `Listening${userName ? `, ${userName}` : ""}…`
+      ? `Listening${userName ? `, ${userName} Sir` : ", Sir"}…`
       : state === "speaking"
       ? "Speaking"
       : state === "connecting"
       ? "Waking up…"
-      : `Tap the mic · I'm Bunny`;
+      : `Tap the mic · Hi Sir~`;
 
   return (
     <div ref={wrapRef} className="relative w-full mx-auto aspect-square max-w-[420px] select-none">
@@ -351,14 +351,14 @@ export default function BunnyAvatar({ state, outfit, accent = "#ff5ec4", userNam
             <stop offset="0%" stopColor="#ffa9c8" />
             <stop offset="100%" stopColor="#ffd3e2" />
           </linearGradient>
-          <radialGradient id={id("iris")} cx="50%" cy="68%" r="70%">
-            <stop offset="0%" stopColor={c.iris[0]} />
-            <stop offset="72%" stopColor={c.iris[1]} />
-            <stop offset="100%" stopColor="#12040f" />
-          </radialGradient>
+          <linearGradient id={id("iris")} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#1d0718" />
+            <stop offset="35%" stopColor={c.iris[1]} />
+            <stop offset="100%" stopColor={c.iris[0]} />
+          </linearGradient>
           {EYES.map(([cx, cy], i) => (
             <clipPath key={i} id={id(`eye${i}`)}>
-              <ellipse cx={cx} cy={cy} rx="27" ry="33" />
+              <ellipse cx={cx} cy={cy} rx="28" ry="34" />
             </clipPath>
           ))}
           <filter id={id("soft")} x="-50%" y="-50%" width="200%" height="200%">
@@ -398,68 +398,72 @@ export default function BunnyAvatar({ state, outfit, accent = "#ff5ec4", userNam
             </g>
           ))}
 
-          {/* Top tuft + cheek fluff peek out from behind the face */}
-          <path d="M 226 192 C 220 158 244 150 250 172 C 258 144 286 156 274 192 Z" fill={`url(#${id("fur")})`} stroke={LINE} strokeWidth="2.5" strokeLinejoin="round" />
-          <path d="M 128 300 Q 104 306 112 318 Q 98 328 114 334 Q 104 348 130 346 Z" fill={`url(#${id("fur")})`} stroke={LINE} strokeWidth="2.5" strokeLinejoin="round" />
-          <path d="M 372 300 Q 396 306 388 318 Q 402 328 386 334 Q 396 348 370 346 Z" fill={`url(#${id("fur")})`} stroke={LINE} strokeWidth="2.5" strokeLinejoin="round" />
+          {/* Little tuft + a curly ahoge, and soft cheek fluff peeking from behind */}
+          <path d="M 230 192 C 226 166 244 160 250 176 C 256 158 276 166 270 192 Z" fill={`url(#${id("fur")})`} stroke={LINE} strokeWidth="2.5" strokeLinejoin="round" />
+          <path d="M 132 312 Q 112 318 118 328 Q 106 338 122 342 Q 116 354 136 352 Z" fill={`url(#${id("fur")})`} stroke={LINE} strokeWidth="2.5" strokeLinejoin="round" />
+          <path d="M 368 312 Q 388 318 382 328 Q 394 338 378 342 Q 384 354 364 352 Z" fill={`url(#${id("fur")})`} stroke={LINE} strokeWidth="2.5" strokeLinejoin="round" />
 
           <path d={HEAD} fill={`url(#${id("fur")})`} stroke={LINE} strokeWidth="2.5" />
-          {/* Soft fringe */}
-          <path d="M 176 222 Q 200 236 216 218 Q 234 244 252 220 Q 270 242 286 218 Q 304 234 326 220 Q 300 188 250 186 Q 202 188 176 222 Z"
-            fill="#ffe1ec" opacity="0.75" />
-          <path d="M 216 218 Q 222 206 232 200 M 252 220 Q 254 206 262 198 M 286 218 Q 290 208 298 204"
-            stroke={LINE} strokeOpacity="0.55" strokeWidth="2.2" strokeLinecap="round" fill="none" />
+          <path d="M 250 186 C 246 168 258 156 268 162 C 276 167 270 178 262 175" stroke={LINE} strokeWidth="3" strokeLinecap="round" fill="none" />
+          {/* Soft forehead shine */}
+          <ellipse cx="226" cy="222" rx="34" ry="16" fill="#fff" opacity="0.55" transform="rotate(-12 226 222)" />
 
-          {/* Blush */}
-          <g ref={blushRef} opacity="0.55">
-            <ellipse cx="160" cy="342" rx="28" ry="15" fill="#ff6fa3" filter={`url(#${id("soft")})`} />
-            <ellipse cx="340" cy="342" rx="28" ry="15" fill="#ff6fa3" filter={`url(#${id("soft")})`} />
-            <path d="M 152 336 l -5 9 M 162 336 l -5 9 M 172 336 l -5 9 M 330 336 l -5 9 M 340 336 l -5 9 M 350 336 l -5 9"
-              stroke="#ff4f8b" strokeOpacity="0.5" strokeWidth="2" strokeLinecap="round" />
+          {/* Blush — big, round and close under the eyes */}
+          <g ref={blushRef} opacity="0.6">
+            <ellipse cx="166" cy="352" rx="27" ry="17" fill="#ff7aa8" filter={`url(#${id("soft")})`} />
+            <ellipse cx="334" cy="352" rx="27" ry="17" fill="#ff7aa8" filter={`url(#${id("soft")})`} />
+            <path d="M 158 347 l -4 8 M 167 347 l -4 8 M 176 347 l -4 8 M 326 347 l -4 8 M 335 347 l -4 8 M 344 347 l -4 8"
+              stroke="#ff5c95" strokeOpacity="0.45" strokeWidth="2" strokeLinecap="round" />
+            <circle cx="152" cy="343" r="2.4" fill="#fff" />
+            <circle cx="320" cy="343" r="2.4" fill="#fff" />
           </g>
 
-          {/* Brows */}
-          <g ref={browsRef} stroke="#d27ba0" strokeWidth="4" strokeLinecap="round" fill="none">
-            <path d="M 178 256 Q 194 248 210 254" />
-            <path d="M 290 254 Q 306 248 322 256" />
+          {/* Brows — thin, high and innocent */}
+          <g ref={browsRef} stroke="#eaa3c0" strokeWidth="3" strokeLinecap="round" fill="none">
+            <path d="M 178 262 Q 192 255 206 259" />
+            <path d="M 294 259 Q 308 255 322 262" />
           </g>
 
-          {/* Eyes */}
+          {/* Eyes — big, round, glossy */}
           {EYES.map(([cx, cy], i) => {
             const outer = i === 0 ? -1 : 1;
             return (
               <g key={i} ref={eyeOpen[i]}>
-                <ellipse cx={cx} cy={cy} rx="30" ry="36" fill={EYE_DARK} />
+                <ellipse cx={cx} cy={cy} rx="31" ry="37" fill={EYE_DARK} />
                 <g clipPath={`url(#${id(`eye${i}`)})`}>
                   <g ref={iris[i]}>
-                    <ellipse cx={cx} cy={cy + 4} rx="25" ry="29" fill={`url(#${id("iris")})`} />
-                    <ellipse cx={cx} cy={cy + 6} rx="11" ry="14" fill="#14040f" />
-                    <ellipse cx={cx - 9} cy={cy - 11} rx="9" ry="11" fill="#fff" />
-                    <circle cx={cx + 10} cy={cy + 15} r="4.2" fill="#fff" opacity="0.85" />
-                    <path d={`M ${cx + 9} ${cy - 14} l 2 5 l 5 2 l -5 2 l -2 5 l -2 -5 l -5 -2 l 5 -2 Z`} fill="#fff" opacity="0.9" />
-                    <ellipse cx={cx} cy={cy + 22} rx="16" ry="6" fill={c.iris[0]} opacity="0.55" />
+                    <ellipse cx={cx} cy={cy + 3} rx="27" ry="32" fill={`url(#${id("iris")})`} />
+                    <ellipse cx={cx} cy={cy + 14} rx="20" ry="14" fill={c.iris[0]} opacity="0.55" />
+                    <ellipse cx={cx} cy={cy + 2} rx="10" ry="13" fill="#1d0718" />
+                    <ellipse cx={cx - 10} cy={cy - 13} rx="12" ry="14" fill="#fff" />
+                    <circle cx={cx + 11} cy={cy + 14} r="5.5" fill="#fff" opacity="0.9" />
+                    <circle cx={cx + 3} cy={cy + 21} r="2.4" fill="#fff" opacity="0.8" />
+                    <path d={`M ${cx + 11} ${cy - 16} l 1.8 4.6 l 4.6 1.8 l -4.6 1.8 l -1.8 4.6 l -1.8 -4.6 l -4.6 -1.8 l 4.6 -1.8 Z`} fill="#fff" />
                   </g>
                 </g>
-                <path d={`M ${cx - 32} ${cy - 8} Q ${cx} ${cy - 60} ${cx + 32} ${cy - 8}`}
-                  stroke={EYE_DARK} strokeWidth="6" strokeLinecap="round" fill="none" />
-                <path d={`M ${cx + outer * 28} ${cy - 22} l ${outer * 12} -9 M ${cx + outer * 31} ${cy - 12} l ${outer * 13} -3`}
-                  stroke={EYE_DARK} strokeWidth="3.5" strokeLinecap="round" />
+                {/* Soft upper lash line with two tiny curled lashes */}
+                <path d={`M ${cx - 31} ${cy - 6} Q ${cx} ${cy - 56} ${cx + 31} ${cy - 6}`}
+                  stroke={EYE_DARK} strokeWidth="4.5" strokeLinecap="round" fill="none" />
+                <path d={`M ${cx + outer * 27} ${cy - 20} q ${outer * 7} -2 ${outer * 9} -8 M ${cx + outer * 30} ${cy - 11} q ${outer * 7} 0 ${outer * 10} -4`}
+                  stroke={EYE_DARK} strokeWidth="3" strokeLinecap="round" fill="none" />
               </g>
             );
           })}
-          <g ref={happyRef} opacity="0" stroke={EYE_DARK} strokeWidth="6" strokeLinecap="round" fill="none">
+          <g ref={happyRef} opacity="0" stroke={EYE_DARK} strokeWidth="5.5" strokeLinecap="round" fill="none">
             {EYES.map(([cx, cy], i) => (
-              <path key={i} d={`M ${cx - 26} ${cy + 6} Q ${cx} ${cy - 24} ${cx + 26} ${cy + 6}`} />
+              <path key={i} d={`M ${cx - 24} ${cy + 6} Q ${cx} ${cy - 22} ${cx + 24} ${cy + 6}`} />
             ))}
           </g>
 
-          {/* Nose + mouth */}
-          <path d="M 243 331 Q 250 326 257 331 Q 253 339 250 339 Q 247 339 243 331 Z" fill="#ff7fab" />
-          <path ref={mouthIdle} d="M 236 346 Q 243 355 250 347 Q 257 355 264 346"
-            stroke="#c2416f" strokeWidth="3.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+          {/* Tiny nose + little open smile */}
+          <path d="M 246 341 Q 250 338 254 341 Q 251 346 250 346 Q 249 346 246 341 Z" fill="#ff7fab" />
+          <g ref={mouthIdle}>
+            <path d="M 241 353 Q 250 352 259 353 Q 257 364 250 364 Q 243 364 241 353 Z" fill="#a8285a" stroke="#c2416f" strokeWidth="1.5" strokeLinejoin="round" />
+            <ellipse cx="250" cy="360" rx="4.6" ry="2.6" fill="#ff8fb3" />
+          </g>
           <g opacity="0">
             <path ref={mouthOpen} fill="#8e1f4c" stroke="#c2416f" strokeWidth="2" strokeLinejoin="round" />
-            <ellipse ref={tongue} cx="250" cy="355" rx="5" ry="2" fill="#ff7fa8" />
+            <ellipse ref={tongue} cx="250" cy="360" rx="5" ry="2" fill="#ff7fa8" />
           </g>
 
           <g key={`h${popKey}`} className="outfit-pop">{art.head}</g>

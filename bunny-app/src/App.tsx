@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { AppProvider, useApp } from "./lib/state";
 import AuthGate from "./components/AuthGate";
 import AssistantView from "./components/AssistantView";
@@ -9,7 +9,13 @@ import CurrentAffairs from "./components/CurrentAffairs";
 import ProductivityHub from "./components/ProductivityHub";
 import CurrencyConverter from "./components/CurrencyConverter";
 import StockAnalyzer from "./components/StockAnalyzer";
+import DailyBriefing from "./components/DailyBriefing";
+import FocusTimer from "./components/FocusTimer";
+import ExpenseTracker from "./components/ExpenseTracker";
+import StudyHelper from "./components/StudyHelper";
+import FactCheck from "./components/FactCheck";
 import { countMemories } from "./lib/supabase";
+import { startScheduler } from "./lib/scheduler";
 
 /** Push the active theme into CSS variables so glass, buttons and glows match it. */
 function useThemeVars() {
@@ -43,16 +49,33 @@ function Backdrop({ themeId }: { themeId: string }) {
 }
 
 function Shell() {
-  const { unlocked, theme } = useApp();
-  const [view, setView] = useState<"assistant" | "dashboard">("assistant");
+  const { unlocked, theme, setToast, saveHistory } = useApp();
+  // Home-screen shortcuts open /?view=dashboard
+  const [view, setView] = useState<"assistant" | "dashboard">(() =>
+    new URLSearchParams(location.search).get("view") === "dashboard" ? "dashboard" : "assistant"
+  );
   const [settings, setSettings] = useState(false);
   const [memCount, setMemCount] = useState<number>(0);
+  const headerRef = useRef<HTMLDivElement>(null);
+  const [headerH, setHeaderH] = useState(96);
   useThemeVars();
+
+  // Reminders and focus alerts run on every screen once Bunny is unlocked
+  useEffect(() => (unlocked ? startScheduler(setToast) : undefined), [unlocked]);
+
+  // Pad the content by the header's real height (it changes with screen width and font size)
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setHeaderH(Math.ceil(el.getBoundingClientRect().height)));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [unlocked]);
 
   useEffect(() => {
     if (!unlocked) return;
     countMemories().then(setMemCount).catch(() => {});
-  }, [unlocked, view]);
+  }, [unlocked, view, saveHistory]);
 
   if (!unlocked) return <AuthGate />;
 
@@ -73,8 +96,8 @@ function Shell() {
       <Backdrop themeId={theme.id} />
 
       {/* Top bar */}
-      <div className="fixed top-0 inset-x-0 z-40">
-        <div className="glass border-b border-white/10">
+      <div ref={headerRef} className="fixed top-0 inset-x-0 z-40">
+        <div className="glass border-b border-white/10 safe-top">
           <div className="max-w-7xl mx-auto px-3 sm:px-6 py-2 sm:py-3 flex items-center gap-2 sm:gap-3">
             <div className="flex items-center gap-2 shrink-0">
               <div
@@ -85,7 +108,7 @@ function Shell() {
               </div>
               <div className="hidden sm:block">
                 <div className="font-display text-sm tracking-widest leading-none glow-text">BUNNY</div>
-                <div className="text-[10px] uppercase tracking-widest text-white/50">Voice AI · {memCount} memories</div>
+                <div className="text-[10px] uppercase tracking-widest text-white/50">Voice AI{memCount > 0 && ` · ${memCount} memories`}</div>
               </div>
             </div>
 
@@ -107,17 +130,26 @@ function Shell() {
       </div>
 
       {/* Content */}
-      <div className="relative z-10 pt-[104px] sm:pt-[92px] md:pt-[76px] h-full overflow-y-auto scrollbar-thin">
+      <main className="relative z-10 h-full overflow-y-auto scrollbar-thin" style={{ paddingTop: headerH }}>
         {view === "assistant" && <AssistantView />}
         {view === "dashboard" && (
-          <div className="max-w-7xl mx-auto p-4 pb-10 grid grid-cols-1 md:grid-cols-2 gap-4 md:auto-rows-[minmax(340px,auto)]">
-            <CurrentAffairs />
+          <div className="max-w-7xl mx-auto p-3 sm:p-4 pb-10 safe-bottom grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 items-start">
+            <DailyBriefing />
+            <FocusTimer />
+            <div className="h-[380px] flex">
+              <ProductivityHub />
+            </div>
+            <ExpenseTracker />
+            <StudyHelper />
+            <FactCheck />
+            <div className="h-[420px] flex">
+              <CurrentAffairs />
+            </div>
             <CurrencyConverter />
-            <ProductivityHub />
             <StockAnalyzer />
           </div>
         )}
-      </div>
+      </main>
 
       <SettingsPanel open={settings} onClose={() => setSettings(false)} />
     </div>

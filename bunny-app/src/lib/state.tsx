@@ -50,9 +50,24 @@ interface AppState {
   // User name (Bunny asks on first connect)
   userName: string | null;
   setUserName: (n: string | null) => void;
+
+  // Language Bunny speaks
+  language: string;
+  setLanguage: (id: string) => void;
+
+  // Privacy & comfort
+  saveHistory: boolean;
+  setSaveHistory: (v: boolean) => void;
+  quietMode: boolean; // typed chat answers in text only, no voice
+  setQuietMode: (v: boolean) => void;
+  rememberKeys: boolean; // keep API keys in this browser (opt-in)
+  setRememberKeys: (v: boolean) => void;
 }
 
 const Ctx = createContext<AppState | null>(null);
+
+/** API keys kept on this device when the user opts in. */
+export const KEYS_STORE = "bunny-keys";
 
 function load(key: string): string | null {
   try {
@@ -80,7 +95,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [toast, setToast] = useState<string | null>(null);
   const [themeId, setThemeIdState] = useState<string>(() => load("bunny-theme") || DEFAULT_THEME_ID);
   const [outfitChoice, setOutfitState] = useState<string>(() => load("bunny-outfit") || AUTO_OUTFIT);
-  const [userName, setUserName] = useState<string | null>(() => load("bunny-user-name"));
+  // Bunny always knows her Sir
+  const [userName, setUserName] = useState<string | null>("Atharv");
+  const [language, setLanguageState] = useState<string>(() => load("bunny-language") || "hinglish");
+  const [saveHistory, setSaveHistoryState] = useState<boolean>(() => load("bunny-save-history") !== "0");
+  const [quietMode, setQuietModeState] = useState<boolean>(() => load("bunny-quiet") === "1");
+  const [rememberKeys, setRememberKeysState] = useState<boolean>(() => !!load(KEYS_STORE));
+
+  // Keys saved on this device (opt-in) come back after a reload
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(load(KEYS_STORE) || "null");
+      if (saved?.keys?.length) {
+        setKeys(saved.keys);
+        setActiveKeyIndex(Math.min(saved.active || 0, saved.keys.length - 1));
+      }
+    } catch {}
+  }, []);
+  useEffect(() => {
+    if (rememberKeys && keys.length) save(KEYS_STORE, JSON.stringify({ keys, active: activeKeyIndex }));
+  }, [rememberKeys, keys, activeKeyIndex]);
 
   // Auto-clear toasts
   useEffect(() => {
@@ -97,6 +131,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setActiveKeyIndex,
     unlock: () => setUnlocked(true),
     lock: () => {
+      save(KEYS_STORE, null);
+      setRememberKeysState(false);
       setKeys([]);
       setActiveKeyIndex(0);
       setConnState("idle");
@@ -131,6 +167,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setUserName: (n) => {
       setUserName(n);
       save("bunny-user-name", n);
+    },
+    language,
+    setLanguage: (id) => {
+      setLanguageState(id);
+      save("bunny-language", id);
+    },
+    saveHistory,
+    setSaveHistory: (v) => {
+      setSaveHistoryState(v);
+      save("bunny-save-history", v ? "1" : "0");
+    },
+    quietMode,
+    setQuietMode: (v) => {
+      setQuietModeState(v);
+      save("bunny-quiet", v ? "1" : "0");
+    },
+    rememberKeys,
+    setRememberKeys: (v) => {
+      setRememberKeysState(v);
+      if (!v) save(KEYS_STORE, null);
     },
   };
 

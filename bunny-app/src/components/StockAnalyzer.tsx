@@ -65,15 +65,22 @@ export default function StockAnalyzer() {
   const fillPath = path + ` L 300 120 L 0 120 Z`;
   const trendUp = series[series.length - 1].v > series[0].v;
 
+  // Works for mouse hover and finger taps/drags alike
+  const pickPoint = (e: React.PointerEvent<SVGSVGElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const x = ((e.clientX - r.left) / r.width) * 300;
+    setHover(Math.max(0, Math.min(series.length - 1, Math.round((x / 300) * (series.length - 1)))));
+  };
+
   return (
     <div className="glass-strong neon-border rounded-2xl p-4 flex flex-col h-full overflow-hidden">
-      <div className="flex items-center gap-2 mb-3">
+      <div className="flex flex-wrap items-center gap-2 mb-3">
         <div className="w-7 h-7 rounded-md bg-gradient-to-br from-bunny-gold to-bunny-pink flex items-center justify-center">
           📈
         </div>
-        <div>
+        <div className="min-w-[9rem] flex-1">
           <div className="font-display text-sm tracking-widest text-white/80">STOCK MARKET</div>
-          <div className="text-[10px] uppercase tracking-widest text-white/50">Live Pulse · NSE</div>
+          <div className="text-[10px] uppercase tracking-widest text-white/50">Demo data · not live prices</div>
         </div>
         <div className="ml-auto flex gap-1">
           {(["analysis", "watchlist", "performance"] as const).map((v) => (
@@ -100,14 +107,10 @@ export default function StockAnalyzer() {
             </div>
             <svg
               viewBox="0 0 300 120"
-              className="w-full h-32"
-              onMouseLeave={() => setHover(null)}
-              onMouseMove={(e) => {
-                const r = e.currentTarget.getBoundingClientRect();
-                const x = ((e.clientX - r.left) / r.width) * 300;
-                const i = Math.max(0, Math.min(series.length - 1, Math.round((x / 300) * (series.length - 1))));
-                setHover(i);
-              }}
+              className="w-full h-32 touch-pan-y"
+              onPointerLeave={() => setHover(null)}
+              onPointerDown={pickPoint}
+              onPointerMove={pickPoint}
             >
               <defs>
                 <linearGradient id="stockGrad" x1="0" y1="0" x2="0" y2="1">
@@ -132,22 +135,27 @@ export default function StockAnalyzer() {
               )}
             </svg>
             <div className="text-[10px] text-white/50">
-              Hover the chart · {hover != null && series[hover] ? `val ${series[hover].v.toFixed(2)}` : "—"}
+              Touch or hover the chart · {hover != null && series[hover] ? `val ${series[hover].v.toFixed(2)}` : "—"}
             </div>
-            {/* Mini candle row */}
-            <div className="grid grid-cols-12 gap-0.5 mt-2 h-10">
-              {series.slice(-24).map((p, i) => (
-                <div
-                  key={i}
-                  className="rounded-sm"
-                  style={{
-                    height: `${20 + (Math.abs(p.v) % 6) * 4}%`,
-                    background: p.v >= 100 ? "#34d399" : "#fb7185",
-                    opacity: 0.8,
-                    alignSelf: "flex-end",
-                  }}
-                />
-              ))}
+            {/* Mini bars: last 24 ticks, height = level, colour = up/down vs previous tick */}
+            <div className="flex items-end gap-0.5 mt-2 h-10" aria-hidden>
+              {(() => {
+                const recent = series.slice(-25);
+                const vals = recent.map((p) => p.v);
+                const lo = Math.min(...vals);
+                const span = Math.max(...vals) - lo || 1;
+                return recent.slice(1).map((p, i) => (
+                  <div
+                    key={p.t}
+                    className="flex-1 rounded-sm"
+                    style={{
+                      height: `${15 + ((p.v - lo) / span) * 85}%`,
+                      background: p.v >= recent[i].v ? "#34d399" : "#fb7185",
+                      opacity: 0.85,
+                    }}
+                  />
+                ));
+              })()}
             </div>
           </div>
         )}

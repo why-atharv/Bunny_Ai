@@ -1,0 +1,190 @@
+===============================================================================
+  CUTE FEMALE BUNNY  -  Voice AI Assistant
+===============================================================================
+
+WHAT IT IS
+----------
+Cute Female Bunny is a voice-first AI assistant that runs in the browser.
+You tap the mic and talk to her; she talks back in a bright, cute Hinglish
+voice, addresses you as "Sir", and can open websites, play YouTube videos and
+search Google for you.
+
+She appears as an animated cartoon bunny girl who:
+  - blinks, breathes, tilts her head and follows your cursor with her eyes
+  - has springy ears that perk up when she listens and droop when sleepy
+  - lip-syncs to her own voice in real time
+  - giggles with happy eyes and floating hearts when you tap ("boop") her
+  - wears 12 trending outfits (Coquette, Balletcore, Y2K, Cyber Idol,
+    Moon Princess, Golden Gala, Cottagecore, Dark Academia, Cozy Knit,
+    Mermaidcore, Snow Bunny, Street Hoodie) that auto-match the theme
+
+There is also a Dashboard tab with a daily briefing, focus timer, to-do list
+with reminders, expense tracker, study helper, fake-news & scam checker, live
+Google News headlines, an INR currency converter and a demo stock widget.
+
+
+FEATURES
+--------
+  Voice modes
+    - Live : real-time two-way audio with the Gemini Live API (lowest latency,
+             you can interrupt her mid-sentence)
+    - TTS  : browser speech recognition -> Gemini text reply -> Gemini
+             text-to-speech (works where Live is unavailable; best in Chrome)
+
+  Personality
+    - Name "Cute Female Bunny", an Indian girl, speaks Hinglish
+    - Always calls the user "Sir"; "who am I" -> "Atharv Sir"
+    - Sassiness: Low (polite, professional) / Balanced (witty, light
+      teasing) / Extreme (dramatic, sarcastic, playful roast)
+
+  Things she can do (by voice, by typing, or from the Dashboard)
+    - Tasks & reminders: "remind me to submit the assignment at 6" ->
+      a to-do plus a phone notification at that time
+    - Expense tracker: "I spent 120 on chai" -> logged by category, with
+      day / week / month totals and an optional monthly budget
+      (it only keeps a log; it never pays or moves money)
+    - Focus mode: Pomodoro timer (15/3, 25/5, 50/10) with break alerts
+    - Daily briefing: weather, tasks due, spending and top news; "Read"
+      speaks it in Bunny's voice
+    - Study helper: upload a PDF / photo / notes -> summary, 5-question
+      quiz with explanations, or ask questions about the notes
+    - Fake news & scam check: instant offline red-flag scan (OTP/KYC/
+      lottery/job scams, short links) plus a Google-Search-backed verdict
+      with sources; cybercrime helpline 1930 shown
+    - Open websites, play YouTube, Google search, close tabs she opened
+
+  Talk your way
+    - 11 languages: Hinglish, English, Hindi, Marathi, Bengali, Tamil,
+      Telugu, Kannada, Malayalam, Gujarati, Punjabi
+    - Type instead of talking (keyboard button), captions (CC) of the whole
+      conversation, and quiet mode (typed replies stay silent)
+
+  Customisation (Settings, gear icon)
+    - 34 animated background themes
+    - 12 outfits, or "Match theme"
+    - Voice mode, sassiness level, language, active API key
+
+  Install on your phone
+    - Installable app (Settings -> Install app, or Chrome menu ->
+      "Add to Home screen"); opens offline with your tasks, expenses and
+      focus timer (AI features need internet)
+
+  Privacy & accounts
+    - Without Supabase: local access code; everything stays on the device
+    - With Supabase: real accounts (email one-time code); each user only
+      sees their own saved conversations (row-level security)
+    - Settings -> "Save my conversations" on/off, "Remember my API key on
+      this device" (opt-in), "Lock & forget keys", "Delete all my data"
+
+
+TECH STACK
+----------
+  Language        TypeScript 5.6
+  UI framework    React 19
+  Build tool      Vite 7 (dev server + production build)
+  Styling         Tailwind CSS (Play CDN, configured in index.html) plus
+                  custom CSS variables that follow the active theme
+  AI              Google Gemini via @google/genai
+                    - Live model : gemini-3.1-flash-live-preview
+                    - Text model : gemini-2.5-flash
+                    - TTS model  : gemini-2.5-flash-preview-tts (voice "Kore")
+  Audio           Web Audio API: AudioWorklet mic capture (16 kHz PCM),
+                  gapless 24 kHz playback, AnalyserNodes for lip-sync levels
+  Speech input    Web Speech API (SpeechRecognition) in TTS mode
+  Graphics        Hand-built SVG avatar animated with requestAnimationFrame;
+                  HTML5 Canvas for the animated backgrounds
+  Database        Supabase (Postgres) via @supabase/supabase-js - optional
+  Hosting         Vercel (vercel.json: SPA routing + /news-rss news proxy)
+  Runtime needed  Node.js 18 or newer (tested with Node 24)
+
+
+FOLDER LAYOUT
+-------------
+  start-bunny.bat          double-click to install (first run) and start
+  PROJECT_INFO.txt         this file
+  package.json             root shortcuts: npm run dev / build / preview
+  bunny-app/
+    index.html             page shell, Tailwind config, global styles
+    vite.config.ts         dev server, news proxy, build chunking
+    vercel.json            deployment rewrites
+    .env.example           template for Supabase settings
+    sql/supabase.sql       database schema to run once in Supabase
+    src/
+      App.tsx              top bar, tabs, theme colours, toasts
+      main.tsx             React entry point
+      components/
+        AuthGate.tsx       lock screen (access code + Gemini API keys)
+        AssistantView.tsx  voice session, transcripts, mic button, tools
+        BunnyAvatar.tsx    the animated bunny (face, ears, eyes, mouth)
+        BunnyOutfit.tsx    SVG art for every outfit
+        AnimatedBackground.tsx  canvas background effects
+        SettingsPanel.tsx, ThemePicker.tsx
+        CurrentAffairs.tsx, CurrencyConverter.tsx,
+        ProductivityHub.tsx, StockAnalyzer.tsx, Clock.tsx
+      lib/
+        api.ts             Gemini client + Bunny's personality prompt
+        liveSession.ts     Gemini Live API session + tool calls
+        tts.ts             speech-recognition + TTS mode
+        audio.ts           microphone capture and audio playback
+        state.tsx          app-wide state (keys, theme, outfit, ...)
+        themes.ts          background theme catalogue
+        outfits.ts         outfit catalogue + theme -> outfit mapping
+        supabase.ts        saving sessions and messages
+        utils.ts           helpers (time format, transcript merge, ...)
+
+
+HOW TO RUN
+----------
+  Easiest: double-click  start-bunny.bat
+    - checks that Node.js is installed
+    - installs dependencies the first time (npm install)
+    - starts the dev server and opens http://localhost:5173
+
+  Manually (from this folder):
+      npm --prefix bunny-app install
+      npm run dev
+
+  Production build:
+      npm run build        (output in bunny-app/dist)
+      npm run preview      (serve the build locally)
+
+  Tests (24 checks of reminders, expenses, focus timer, scam scanner,
+  AI-reply parsing, languages and the personality prompt):
+      npm --prefix bunny-app test
+
+  Testing on an Android phone over USB:
+      adb reverse tcp:5173 tcp:5173
+      then open http://localhost:5173 in Chrome on the phone
+      (localhost counts as secure, so the mic and notifications work)
+
+  Using the app:
+    1. Enter the access code.
+    2. Paste one or more Gemini API keys (get one free at
+       https://aistudio.google.com/apikey).
+    3. Click "Wake Bunny up", allow microphone access, tap the mic and talk.
+       If she needs to open tabs, allow pop-ups for the site.
+
+
+OPTIONAL: ACCOUNTS + SAVED HISTORY (SUPABASE)
+---------------------------------------------
+  1. Create a project at https://supabase.com
+  2. Run bunny-app/sql/supabase.sql in its SQL editor (safe to re-run; it
+     adds per-user ownership and row-level security)
+  3. Authentication -> Providers -> Email: keep it enabled, and in the
+     email template use {{ .Token }} so users get a 6-digit code
+  4. Copy bunny-app/.env.example to bunny-app/.env and fill in
+       VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY
+  5. Restart the app. The lock screen now asks for an email + code
+     instead of the access code. Without Supabase everything works
+     except accounts and saved history.
+  (VITE_DEFAULT_GEMINI_KEY in .env.example is not used by the app yet.)
+
+
+NOTES
+-----
+  - Use Chrome or Edge for the best microphone and speech support.
+  - The access code is checked in the browser, so it is a convenience lock,
+    not real security. Don't share a deployed link with your API key typed in.
+  - Live news needs the dev server or Vercel (it goes through the /news-rss
+    proxy); otherwise the dashboard shows built-in sample headlines.
+  - The stock widget uses demo data, not a real market feed.

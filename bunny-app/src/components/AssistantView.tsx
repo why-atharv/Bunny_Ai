@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import type { Content } from "@google/genai";
 import BunnyAvatar, { type AudioLevels } from "./BunnyAvatar";
 import { useApp } from "../lib/state";
 import { AudioStreamer } from "../lib/audio";
@@ -6,6 +7,9 @@ import { LiveSession } from "../lib/liveSession";
 import { TTSSession } from "../lib/tts";
 import { createSession, saveMessage } from "../lib/supabase";
 import { dedupTranscript } from "../lib/utils";
+import { buildSystemPrompt } from "../lib/api";
+import { chatWithTools, friendlyError, speak } from "../lib/ai";
+import { runTool, TOOL_DECLS } from "../lib/tools";
 import type { ConnState } from "../types";
 
 /**
@@ -13,24 +17,6 @@ import type { ConnState } from "../types";
  *   live : Gemini Live API, real-time audio-in / audio-out
  *   tts  : browser SpeechRecognition -> Gemini text -> Gemini TTS
  */
-
-const openedWindows = new Map<string, Window>();
-
-/** Open a tab we can close later. `noopener` would make window.open return null. */
-function openTab(key: string, url: string): boolean {
-  const win = window.open(url, "_blank");
-  if (!win) return false;
-  try {
-    win.opener = null;
-  } catch {}
-  openedWindows.set(key, win);
-  return true;
-}
-
-const POPUP_BLOCKED = {
-  ok: false,
-  error: "The browser blocked the popup. Ask the user to allow popups for this site, then try again.",
-};
 
 export default function AssistantView() {
   const {
@@ -47,6 +33,10 @@ export default function AssistantView() {
     outfit,
     userName,
     setUserName,
+    language,
+    saveHistory,
+    quietMode,
+    setQuietMode,
   } = useApp();
 
   const audioRef = useRef<AudioStreamer | null>(null);
@@ -66,9 +56,26 @@ export default function AssistantView() {
   const [interimUser, setInterimUser] = useState("");
   const [interimAssistant, setInterimAssistant] = useState("");
   const [playing, setPlaying] = useState(false);
+  const [thinking, setThinking] = useState(false);
+  const [captions, setCaptions] = useState<Caption[]>([]);
+  const [showCaptions, setShowCaptions] = useState(false);
+  const [typing, setTyping] = useState(false);
+  const [draft, setDraft] = useState("");
+  const chatHistory = useRef<Content[]>([]);
+  const chatRun = useRef(0); // bumps to cancel an in-flight typed reply
+  const captionsEnd = useRef<HTMLDivElement>(null);
+
+  const addCaption = (role: Caption["role"], text: string) => {
+    const t = text.trim();
+    if (!t) return;
+    setCaptions((c) => [...c, { id: Date.now() + Math.random(), role, text: t }].slice(-60));
+  };
+  useEffect(() => {
+    captionsEnd.current?.scrollIntoView({ block: "end" });
+  }, [captions, showCaptions]);
 
   useEffect(() => {
-    if (sessionIdRef.current) return;
+    if (sessionIdRef.current || !saveHistory) return;
     let cancelled = false;
     createSession(`Bunny · ${new Date().toLocaleString()}`).then((s) => {
       if (!cancelled && s) setSessionId(s.id);
@@ -96,8 +103,11 @@ export default function AssistantView() {
     []
   );
 
+  const saveHistoryRef = useRef(saveHistory);
+  saveHistoryRef.current = saveHistory;
   const save = (role: "user" | "assistant", text: string) => {
     const sid = sessionIdRef.current;
+    if (!saveHistoryRef.current) return;
     if (sid && text.trim()) saveMessage(sid, role, text.trim()).catch(() => {});
   };
 
@@ -116,65 +126,7 @@ export default function AssistantView() {
     }
   };
 
-  const onToolCall = async (name: string, args: any) => {
-    try {
-      if (name === "openWebsite") {
-        let url: string = String(args?.url || "").trim();
-        if (!url) return { ok: false, error: "missing url" };
-        if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
-        let host = url;
-        try {
-          host = new URL(url).hostname.replace(/^www\./, "");
-        } catch {}
-        if (!openTab(host.toLowerCase(), url)) {
-          setToast("Allow popups so Bunny can open tabs 🪟");
-          return POPUP_BLOCKED;
-        }
-        return { ok: true, opened: url };
-      }
-      if (name === "closeTab") {
-        const target = String(args?.targetName || "").toLowerCase().trim();
-        let closed = 0;
-        for (const [k, win] of openedWindows.entries()) {
-          if (win.closed) {
-            openedWindows.delete(k);
-            continue;
-          }
-          if (!target || k.includes(target) || target.includes(k.split(".")[0])) {
-            win.close();
-            openedWindows.delete(k);
-            closed++;
-          }
-        }
-        return closed ? { ok: true, closed } : { ok: false, error: "No matching tab that Bunny opened." };
-      }
-      if (name === "playYouTubeVideo") {
-        const q: string = String(args?.searchQuery || "").trim();
-        if (!q) return { ok: false, error: "empty query" };
-        if (!openTab("youtube", `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`)) {
-          setToast("Allow popups so Bunny can open tabs 🪟");
-          return POPUP_BLOCKED;
-        }
-        return { ok: true, note: `Opened YouTube results for "${q}".` };
-      }
-      if (name === "searchWeb") {
-        const q: string = String(args?.query || "").trim();
-        if (!q) return { ok: false, error: "empty query" };
-        if (!openTab(`google:${q.slice(0, 20).toLowerCase()}`, `https://www.google.com/search?q=${encodeURIComponent(q)}`)) {
-          setToast("Allow popups so Bunny can open tabs 🪟");
-          return POPUP_BLOCKED;
-        }
-        return {
-          ok: true,
-          note:
-            "Opened a Google results tab for the user. You did not receive the page contents: answer only from what you confidently know and point the user to the tab for details.",
-        };
-      }
-      return { ok: false, error: "unknown tool" };
-    } catch (e: any) {
-      return { ok: false, error: String(e?.message || e) };
-    }
-  };
+  const onToolCall = (name: string, args: any) => runTool(name, args, { apiKey: activeKey(), language, toast: setToast });
 
   const start = async () => {
     const key = activeKey();
@@ -212,7 +164,9 @@ export default function AssistantView() {
           },
           onTurnComplete: () => {
             flushUser();
+            addCaption("user", userBuf.current);
             const text = assistantBuf.current.trim();
+            addCaption("bunny", text);
             if (text) {
               save("assistant", text);
               setToneFromText(text);
@@ -226,16 +180,23 @@ export default function AssistantView() {
           onError: (e) => setToast(e),
         });
         liveRef.current = session;
-        await session.connect(sassiness, userName);
+        await session.connect(sassiness, userName, language);
       } else {
         const tts = new TTSSession({
           apiKey: key,
           audio,
           sassiness,
-          voice: "Kore",
+          language,
           userName,
+          runTool: onToolCall,
+          onUserText: (txt) => {
+            save("user", txt);
+            addCaption("user", txt);
+            setInterimUser(txt);
+          },
           onAssistantText: (txt) => {
             save("assistant", txt);
+            addCaption("bunny", txt);
             setToneFromText(txt);
             setInterimAssistant(txt);
           },
@@ -255,6 +216,8 @@ export default function AssistantView() {
   };
 
   const stop = () => {
+    chatRun.current++;
+    setThinking(false);
     const live = liveRef.current;
     const tts = ttsRef.current;
     const audio = audioRef.current;
@@ -284,12 +247,84 @@ export default function AssistantView() {
     else stop();
   };
 
+  /** Typed message: goes into the live voice session if one is running, otherwise a text chat. */
+  const sendTyped = async () => {
+    const text = draft.trim();
+    if (!text) return;
+    setDraft("");
+    setInterimAssistant("");
+    if (liveRef.current && (connState === "listening" || connState === "speaking")) {
+      if (liveRef.current.sendText(text)) {
+        addCaption("user", text);
+        setInterimUser(text);
+        save("user", text);
+        return;
+      }
+    }
+    if (ttsRef.current?.isActive()) {
+      await ttsRef.current.ask(text); // TTS mode adds its own captions
+      return;
+    }
+    const key = activeKey();
+    if (!key) {
+      setToast("Add a Gemini API key in Settings first.");
+      return;
+    }
+    addCaption("user", text);
+    setInterimUser(text);
+    save("user", text);
+    // Create/unlock audio now, while we're still inside the tap that sent the message
+    const audio = quietMode ? null : (audioRef.current ??= new AudioStreamer());
+    audio?.prime();
+    const run = ++chatRun.current;
+    setThinking(true);
+    chatHistory.current = [...chatHistory.current, { role: "user", parts: [{ text }] }].slice(-16);
+    try {
+      const reply =
+        (await chatWithTools(key, chatHistory.current, {
+          system: buildSystemPrompt(sassiness, userName, language),
+          decls: TOOL_DECLS,
+          run: onToolCall,
+        })) || "Hmm, I didn't catch that, Sir. Can you say it another way?";
+      if (run !== chatRun.current) return;
+      chatHistory.current = [...chatHistory.current, { role: "model" as const, parts: [{ text: reply }] }].slice(-16);
+      setThinking(false);
+      setInterimAssistant(reply);
+      addCaption("bunny", reply);
+      save("assistant", reply);
+      setToneFromText(reply);
+      if (audio) await speak(key, reply, audio, () => run !== chatRun.current);
+    } catch (e) {
+      if (run === chatRun.current) setInterimAssistant(friendlyError(e));
+    } finally {
+      if (run === chatRun.current) setThinking(false);
+    }
+  };
+
   const isLive = connState === "listening" || connState === "speaking" || connState === "connecting";
-  const shownState: ConnState = !isLive ? connState : playing ? "speaking" : connState === "speaking" ? "listening" : connState;
+  const shownState: ConnState = playing
+    ? "speaking"
+    : thinking
+    ? "listening"
+    : !isLive
+    ? connState
+    : connState === "speaking"
+    ? "listening"
+    : connState;
   const { primary, secondary } = theme.palette;
+  const statusText =
+    shownState === "speaking"
+      ? "Speaking…"
+      : thinking
+      ? "Thinking…"
+      : connState === "listening"
+      ? "Listening…"
+      : connState === "connecting"
+      ? "Connecting…"
+      : "Tap to talk";
 
   return (
-    <div className="relative min-h-full w-full flex flex-col items-center justify-start gap-3 px-4 pb-36 pt-2 sm:pt-4">
+    <div className={`relative min-h-full w-full flex flex-col items-center justify-start gap-3 px-4 pt-2 sm:pt-4 ${typing ? "pb-56" : "pb-36"}`}>
       <div className="w-full max-w-[min(420px,52vh)] sm:max-w-[min(460px,56vh)] mb-10">
         <BunnyAvatar
           state={shownState}
@@ -300,40 +335,84 @@ export default function AssistantView() {
         />
       </div>
 
-      {/* Transcript strip */}
-      <div className="w-full max-w-xl mx-auto space-y-2 text-center px-1">
-        {interimAssistant && (
-          <div className="glass-strong rounded-2xl px-4 py-2.5 text-sm leading-relaxed bubble-in">
-            <span className="text-[10px] uppercase tracking-widest mr-2" style={{ color: primary }}>
-              Bunny
-            </span>
-            {interimAssistant}
-          </div>
-        )}
-        {interimUser && (
-          <div className="glass rounded-2xl px-4 py-2 text-xs leading-relaxed text-white/85 bubble-in">
-            <span className="text-[10px] uppercase tracking-widest mr-2" style={{ color: secondary }}>
-              {userName || "You"}
-            </span>
-            {interimUser}
-          </div>
-        )}
-        {!interimAssistant && !interimUser && connState === "idle" && (
-          <div className="text-white/60 text-sm">
-            Tap the mic — Bunny's all ears {voiceMode === "live" ? "🐰✨" : "🎧"}
-            <div className="text-[11px] text-white/35 mt-1">psst… you can boop her 💕</div>
-          </div>
-        )}
-        {connState === "connecting" && (
-          <div className="text-sm animate-pulse" style={{ color: primary }}>
-            Bunny is waking up…
-          </div>
-        )}
-      </div>
+      {showCaptions ? (
+        /* Captions: the whole conversation as text (quiet places, hard of hearing) */
+        <div className="w-full max-w-xl mx-auto glass-strong rounded-2xl p-3 max-h-[38vh] overflow-y-auto scrollbar-thin space-y-2" aria-live="polite">
+          {captions.length === 0 && <div className="text-white/50 text-xs text-center py-4">Captions will appear here as you and Bunny talk.</div>}
+          {captions.map((c) => (
+            <div key={c.id} className={`text-sm leading-relaxed ${c.role === "user" ? "text-right text-white/80" : ""}`}>
+              <span className="text-[10px] uppercase tracking-widest mr-2" style={{ color: c.role === "user" ? secondary : primary }}>
+                {c.role === "user" ? userName || "You" : "Bunny"}
+              </span>
+              {c.text}
+            </div>
+          ))}
+          {thinking && <div className="text-xs text-white/50 animate-pulse">Bunny is thinking…</div>}
+          <div ref={captionsEnd} />
+        </div>
+      ) : (
+        /* Transcript strip */
+        <div className="w-full max-w-xl mx-auto space-y-2 text-center px-1" aria-live="polite">
+          {interimAssistant && (
+            <div className="glass-strong rounded-2xl px-4 py-2.5 text-sm leading-relaxed bubble-in">
+              <span className="text-[10px] uppercase tracking-widest mr-2" style={{ color: primary }}>
+                Bunny
+              </span>
+              {interimAssistant}
+            </div>
+          )}
+          {interimUser && (
+            <div className="glass rounded-2xl px-4 py-2 text-xs leading-relaxed text-white/85 bubble-in">
+              <span className="text-[10px] uppercase tracking-widest mr-2" style={{ color: secondary }}>
+                {userName || "You"}
+              </span>
+              {interimUser}
+            </div>
+          )}
+          {thinking && (
+            <div className="text-sm animate-pulse" style={{ color: primary }}>
+              Bunny is thinking…
+            </div>
+          )}
+          {!interimAssistant && !interimUser && !thinking && connState === "idle" && (
+            <div className="text-white/60 text-sm">
+              Tap the mic, Sir, or type to me ⌨️ {voiceMode === "live" ? "🐰✨" : "🎧"}
+              <div className="text-[11px] text-white/35 mt-1">psst… you can boop her 💕</div>
+            </div>
+          )}
+          {connState === "connecting" && (
+            <div className="text-sm animate-pulse" style={{ color: primary }}>
+              Bunny is waking up…
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Bottom controls */}
-      <div className="fixed inset-x-0 bottom-4 sm:bottom-6 flex justify-center z-30 px-4 pointer-events-none">
-        <div className="pointer-events-auto glass-strong neon-border rounded-full px-4 sm:px-5 py-3 flex items-center gap-3 sm:gap-4 shadow-glow max-w-full">
+      <div className="fixed inset-x-0 bottom-0 flex flex-col items-center gap-2 z-30 px-3 pointer-events-none safe-bottom">
+        {typing && (
+          <form
+            className="pointer-events-auto w-full max-w-xl glass-strong neon-border rounded-2xl p-1.5 flex items-center gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              sendTyped();
+            }}
+          >
+            <input
+              autoFocus
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              placeholder={isLive ? "Type to Bunny (she'll answer out loud)…" : quietMode ? "Type to Bunny (text replies)…" : "Type to Bunny…"}
+              aria-label="Message Bunny"
+              enterKeyHint="send"
+              className="bare flex-1 min-w-0 text-sm px-3"
+            />
+            <button type="submit" disabled={!draft.trim()} className="btn btn-primary px-4 py-2 text-sm disabled:opacity-40" aria-label="Send">
+              Send
+            </button>
+          </form>
+        )}
+        <div className="pointer-events-auto glass-strong neon-border rounded-full px-3 sm:px-5 py-2.5 sm:py-3 flex items-center gap-2.5 sm:gap-4 shadow-glow max-w-full">
           <button
             onClick={onMicClick}
             className={`relative w-14 h-14 sm:w-16 sm:h-16 shrink-0 rounded-full flex items-center justify-center text-2xl transition-all active:scale-95 ${
@@ -347,24 +426,51 @@ export default function AssistantView() {
             )}
             {shownState === "speaking" ? "🔊" : connState === "listening" ? "🎙️" : connState === "connecting" ? "⏳" : "🎤"}
           </button>
-          <div className="flex flex-col text-xs leading-tight min-w-0">
-            <span className="uppercase tracking-widest text-white/50 truncate">
+          <div className="flex flex-col text-xs leading-tight min-w-0 w-[74px] sm:w-auto">
+            <span className="uppercase tracking-widest text-white/50 truncate text-[10px] sm:text-xs">
               {voiceMode === "live" ? "LIVE" : "TTS"} · {sassiness}
             </span>
-            <span className="font-display text-sm whitespace-nowrap">
-              {shownState === "speaking"
-                ? "Speaking…"
-                : connState === "listening"
-                ? "Listening…"
-                : connState === "connecting"
-                ? "Connecting…"
-                : "Tap to talk"}
-            </span>
+            <span className="font-display text-sm whitespace-nowrap">{statusText}</span>
           </div>
-          <LevelBars getLevels={getLevels} color={primary} active={isLive} />
+          <RoundToggle on={typing} onClick={() => setTyping((v) => !v)} label="Type a message" icon="⌨️" />
+          <RoundToggle on={showCaptions} onClick={() => setShowCaptions((v) => !v)} label="Captions" icon="CC" />
+          <RoundToggle
+            on={quietMode}
+            onClick={() => {
+              setQuietMode(!quietMode);
+              setToast(!quietMode ? "Quiet mode: typed replies stay silent 🤫" : "Bunny will read typed replies aloud 🔊");
+            }}
+            label="Quiet mode"
+            icon={quietMode ? "🔇" : "🔈"}
+          />
+          <div className="hidden xs:flex">
+            <LevelBars getLevels={getLevels} color={primary} active={isLive} />
+          </div>
         </div>
       </div>
     </div>
+  );
+}
+
+interface Caption {
+  id: number;
+  role: "user" | "bunny";
+  text: string;
+}
+
+function RoundToggle({ on, onClick, label, icon }: { on: boolean; onClick: () => void; label: string; icon: string }) {
+  return (
+    <button
+      onClick={onClick}
+      aria-label={label}
+      aria-pressed={on}
+      title={label}
+      className={`w-9 h-9 shrink-0 rounded-full text-sm font-semibold flex items-center justify-center border transition ${
+        on ? "bg-white/25 border-white/60 text-white" : "bg-white/5 border-white/15 text-white/70 hover:bg-white/15"
+      }`}
+    >
+      {icon}
+    </button>
   );
 }
 

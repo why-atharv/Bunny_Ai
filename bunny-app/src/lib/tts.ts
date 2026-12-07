@@ -1,43 +1,42 @@
-import { buildSystemPrompt, makeClient } from "./api";
-import { base64ToArrayBuffer, type AudioStreamer } from "./audio";
+import type { Content } from "@google/genai";
+import { buildSystemPrompt } from "./api";
+import type { AudioStreamer } from "./audio";
+import { chatWithTools, friendlyError, speak } from "./ai";
+import { getLanguage } from "./languages";
+import { TOOL_DECLS } from "./tools";
 import { extractName } from "./utils";
-
-const TTS_MODEL = "gemini-2.5-flash-preview-tts";
-const TEXT_MODEL = "gemini-2.5-flash";
 
 export interface TTSSessionOptions {
   apiKey: string;
   audio: AudioStreamer;
   sassiness: "low" | "balanced" | "extreme";
-  voice?: "Kore" | "Aoede" | "Leda" | "Puck" | "Charon" | "Fenrir" | "Orus";
-  systemOverride?: string;
+  language?: string;
   userName?: string | null;
   onAssistantText?: (text: string) => void;
+  onUserText?: (text: string) => void;
   onState?: (s: "listening" | "speaking") => void;
   onName?: (name: string) => void;
+  runTool: (name: string, args: any) => Promise<any>;
 }
 
 /**
- * TTS mode: SpeechRecognition (browser STT) -> Gemini text -> Gemini TTS.
- * Fixed: recognition is fully muted while Bunny speaks, so she can never
- * hear/transcribe her own TTS and repeat herself (the double-talk bug).
+ * TTS mode: SpeechRecognition (browser STT) -> Gemini text (with tools) -> Gemini TTS.
+ * Recognition results are ignored while Bunny speaks, so she never hears
+ * and answers her own voice.
  */
 export class TTSSession {
-  private client: ReturnType<typeof makeClient>;
   private audio: AudioStreamer;
   private opts: TTSSessionOptions;
-  private history: { role: "user" | "model"; text: string }[] = [];
+  private history: Content[] = [];
   private rec: any = null;
   private running = false;
   private speaking = false;
   private mutedUntil = 0;
   private processing = false;
-  private lastReply = "";
   private lastUserText = "";
 
   constructor(opts: TTSSessionOptions) {
     this.opts = opts;
-    this.client = makeClient(opts.apiKey);
     this.audio = opts.audio;
   }
 
@@ -45,28 +44,22 @@ export class TTSSession {
     return this.running;
   }
 
-  isSpeaking(): boolean {
-    return this.speaking;
-  }
-
   start(): void {
     if (this.running) return;
     const SR = (window as any).webkitSpeechRecognition || (window as any).SpeechRecognition;
     if (!SR) {
-      this.opts.onAssistantText?.("This browser doesn't support Speech Recognition. Try Chrome!");
+      this.opts.onAssistantText?.("This browser doesn't support speech recognition. Try Chrome, or type to me instead!");
       return;
     }
     const rec = new SR();
     rec.continuous = true;
     rec.interimResults = true;
-    rec.lang = "en-IN";
+    rec.lang = getLanguage(this.opts.language || "hinglish").speech;
 
-    // While muted: stop & restart quickly so Bunny never hears herself.
     let restarting = false;
     rec.onresult = (e: any) => {
       // Drop everything captured while Bunny speaks or right after she stops
       if (this.speaking || Date.now() < this.mutedUntil || this.processing) return;
-
       let final = "";
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const r = e.results[i];
@@ -90,7 +83,9 @@ export class TTSSession {
         setTimeout(() => {
           restarting = false;
           if (this.running) {
-            try { rec.start(); } catch {}
+            try {
+              rec.start();
+            } catch {}
           }
         }, 250);
       }
@@ -98,12 +93,16 @@ export class TTSSession {
 
     this.rec = rec;
     this.running = true;
-    try { rec.start(); } catch {}
+    try {
+      rec.start();
+    } catch {}
   }
 
   stop(): void {
     this.running = false;
-    try { this.rec?.abort?.() ?? this.rec?.stop(); } catch {}
+    try {
+      this.rec?.abort?.() ?? this.rec?.stop();
+    } catch {}
     this.rec = null;
     this.audio.stopPlayback();
     this.speaking = false;
@@ -111,7 +110,7 @@ export class TTSSession {
   }
 
   private pushHistory(role: "user" | "model", text: string) {
-    this.history.push({ role, text });
+    this.history.push({ role, parts: [{ text }] });
     if (this.history.length > 16) this.history.splice(0, this.history.length - 16);
   }
 
@@ -120,69 +119,39 @@ export class TTSSession {
     this.processing = true;
     this.audio.stopPlayback();
     this.speaking = false;
+    this.opts.onUserText?.(text);
 
     const name = extractName(text);
     if (name && name !== this.opts.userName) this.opts.onName?.(name);
-
     this.pushHistory("user", text);
 
     try {
-      const res = await this.client.models.generateContent({
-        model: TEXT_MODEL,
-        contents: this.history.map((m) => ({ role: m.role, parts: [{ text: m.text }] })),
-        config: {
-          systemInstruction:
-            this.opts.systemOverride || buildSystemPrompt(this.opts.sassiness, this.opts.userName),
-        },
+      const reply = await chatWithTools(this.opts.apiKey, this.history, {
+        system: buildSystemPrompt(this.opts.sassiness, this.opts.userName, this.opts.language),
+        decls: TOOL_DECLS,
+        run: this.opts.runTool,
       });
-      if (!this.running) return;
-      const reply = (res.text || "").trim();
-      if (!reply || reply === this.lastReply) return;
-      this.lastReply = reply;
+      if (!this.running || !reply) return;
       this.pushHistory("model", reply);
       this.opts.onAssistantText?.(reply);
-      await this.speak(reply);
-    } catch (e: any) {
-      if (this.running) this.opts.onAssistantText?.(`Aww, something glitched. Try again?`);
+      this.speaking = true;
+      this.opts.onState?.("speaking");
+      await speak(this.opts.apiKey, reply, this.audio, () => !this.running);
+    } catch (e) {
+      if (this.running) this.opts.onAssistantText?.(friendlyError(e));
     } finally {
       this.processing = false;
+      if (this.speaking) {
+        this.speaking = false;
+        // Grace period: ignore the mic hearing the tail of Bunny's own voice
+        this.mutedUntil = Date.now() + 600;
+        if (this.running) this.opts.onState?.("listening");
+      }
     }
   }
 
-  /** Public entry for typed input from the UI. */
+  /** Typed input from the text box. */
   async ask(text: string): Promise<void> {
     await this.handleUserTurn(text);
-  }
-
-  private async speak(text: string): Promise<void> {
-    this.speaking = true;
-    this.opts.onState?.("speaking");
-    try {
-      const res = await this.client.models.generateContent({
-        model: TTS_MODEL,
-        contents: [{ role: "user", parts: [{ text }] }],
-        config: {
-          responseModalities: ["AUDIO"],
-          speechConfig: {
-            voiceConfig: { prebuiltVoiceConfig: { voiceName: this.opts.voice || "Kore" } },
-          },
-        },
-      });
-      const b64 = res.candidates?.[0]?.content?.parts?.find((p: any) => p?.inlineData?.data)?.inlineData?.data;
-      if (!b64 || !this.running) return;
-      const seconds = this.audio.playPcm(base64ToArrayBuffer(b64), 24000);
-      // Wait for playback to finish (or for stop()/barge-in to cut it short)
-      const until = Date.now() + Math.max(400, seconds * 1000 + 150);
-      while (this.running && Date.now() < until && this.audio.isPlaying()) {
-        await new Promise((r) => setTimeout(r, 100));
-      }
-    } catch (e: any) {
-      if (this.running) this.opts.onAssistantText?.(`TTS hiccup — try that again?`);
-    } finally {
-      this.speaking = false;
-      // Grace period: ignore the mic hearing the tail of Bunny's own voice
-      this.mutedUntil = Date.now() + 600;
-      if (this.running) this.opts.onState?.("listening");
-    }
   }
 }
